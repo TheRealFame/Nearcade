@@ -127,7 +127,7 @@ export default {
 
           // Whitelist tunnel domains to prevent webhook spam from arbitrary URLs
           if (session.url) {
-            const allowedDomains = /\.(trycloudflare\.com|lhr\.life|serveo\.net|bore\.pub|ngrok(?:-free)?\.app|playit\.gg|share\.zrok\.io)$/i;
+            const allowedDomains = /\.(trycloudflare\.com|lhr\.life|serveo\.net|bore\.pub|ngrok(?:-free)?\.app|playit\.gg|shares?\.zrok\.io)$/i;
             if (!allowedDomains.test(new URL(session.url).hostname)) {
               console.log(`[Worker] Rejected ping with disallowed domain: ${session.url}`);
               return new Response("Forbidden", { status: 403, headers: CORS });
