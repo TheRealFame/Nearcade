@@ -138,10 +138,12 @@ if (env.BANS_KV) {
             // Deduplicate rapid pings (arcade.js clients proxy pings to worker)
             const pingHash = `${session.id}_${session.players || 0}`;
             const lastDedup = await env.BANS_KV.get(`pingdedup_${session.id}`);
-            if (lastDedup === pingHash) {
-              // Same ping data — skip KV write, but still check role pings + webhooks
+            const [lastHash, lastTsStr] = (lastDedup || '').split('|');
+            const isFreshDedup = lastHash === pingHash && lastTsStr && (Date.now() - parseInt(lastTsStr, 10)) < 12000;
+            if (isFreshDedup) {
+              // Same ping data within 12s — skip KV write, but still check role pings + webhooks
             } else {
-              await env.BANS_KV.put(`pingdedup_${session.id}`, pingHash, { expirationTtl: 12 });
+              await env.BANS_KV.put(`pingdedup_${session.id}`, `${pingHash}|${Date.now()}`, { expirationTtl: 60 });
               await env.BANS_KV.put(`sess_${session.id}`, JSON.stringify(session), { expirationTtl: 120 });
             }
 
