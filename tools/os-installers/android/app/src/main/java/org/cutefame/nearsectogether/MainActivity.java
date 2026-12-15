@@ -4,6 +4,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -11,11 +12,23 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.util.Base64;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okio.ByteString;
 
 public class MainActivity extends BridgeActivity {
     private boolean isImmersiveActive = false;
@@ -24,6 +37,47 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        try {
+            getWindow().setNavigationBarColor(Color.BLACK);
+            getWindow().setStatusBarColor(Color.BLACK);
+            View decorView = getWindow().getDecorView();
+            if (decorView != null) {
+                decorView.setBackgroundColor(Color.BLACK);
+                decorView.setOnSystemUiVisibilityChangeListener(new View.OnSystemUiVisibilityChangeListener() {
+                    @Override
+                    public void onSystemUiVisibilityChange(int visibility) {
+                        if (isImmersiveActive && ((visibility & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) == 0
+                                || (visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0)) {
+                            decorView.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (isImmersiveActive) {
+                                        applyImmersiveMode(true);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                });
+                ViewCompat.setOnApplyWindowInsetsListener(decorView, (v, insets) -> {
+                    if (isImmersiveActive) {
+                        v.setPadding(0, 0, 0, 0);
+                        Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+                        if (ime.bottom > 0) {
+                            return ViewCompat.onApplyWindowInsets(
+                                v,
+                                new WindowInsetsCompat.Builder(insets)
+                                    .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.NONE)
+                                    .build()
+                            );
+                        }
+                        return WindowInsetsCompat.CONSUMED;
+                    }
+                    return ViewCompat.onApplyWindowInsets(v, insets);
+                });
+            }
+        } catch (Exception ignored) {}
+        applyImmersiveMode(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -38,7 +92,9 @@ public class MainActivity extends BridgeActivity {
                 cookieManager.setAcceptCookie(true);
                 cookieManager.setAcceptThirdPartyCookies(this.bridge.getWebView(), true);
                 syncTextZoom();
+                this.bridge.getWebView().getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
                 this.bridge.getWebView().addJavascriptInterface(new AndroidNativeClipboard(), "AndroidClipboard");
+                this.bridge.getWebView().addJavascriptInterface(new AndroidNativeWS(), "AndroidWS");
             }
             getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
                 @Override
@@ -47,7 +103,7 @@ public class MainActivity extends BridgeActivity {
                         if (bridge != null && bridge.getWebView() != null) {
                             String currentUrl = bridge.getWebView().getUrl();
                             String appUrl = bridge.getAppUrl();
-                            if (currentUrl != null && appUrl != null && !currentUrl.startsWith(appUrl)) {
+                            if (currentUrl != null && appUrl != null && (!currentUrl.startsWith(appUrl) || currentUrl.contains("viewer.html"))) {
                                 applyImmersiveMode(false);
                                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                                 bridge.getWebView().loadUrl(appUrl);
@@ -76,6 +132,9 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         syncTextZoom();
+        if (isImmersiveActive) {
+            applyImmersiveMode(true);
+        }
     }
 
     @Override
@@ -92,8 +151,21 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void run() {
                 try {
+                    WindowCompat.setDecorFitsSystemWindows(getWindow(), !enable);
+                    if (enable) {
+                        getWindow().addFlags(
+                            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                            | WindowManager.LayoutParams.FLAG_FULLSCREEN
+                        );
+                        getWindow().setNavigationBarColor(Color.BLACK);
+                        getWindow().setStatusBarColor(Color.BLACK);
+                    } else {
+                        getWindow().clearFlags(
+                            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                            | WindowManager.LayoutParams.FLAG_FULLSCREEN
+                        );
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        getWindow().setDecorFitsSystemWindows(!enable);
                         WindowInsetsController insetsController = getWindow().getInsetsController();
                         if (insetsController != null) {
                             if (enable) {
@@ -109,6 +181,7 @@ public class MainActivity extends BridgeActivity {
                     View decorView = getWindow().getDecorView();
                     if (decorView != null) {
                         if (enable) {
+                            decorView.setBackgroundColor(Color.BLACK);
                             decorView.setSystemUiVisibility(
                                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -120,6 +193,7 @@ public class MainActivity extends BridgeActivity {
                         } else {
                             decorView.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
                         }
+                        ViewCompat.requestApplyInsets(decorView);
                     }
                 } catch (Exception ignored) {}
             }
@@ -132,7 +206,7 @@ public class MainActivity extends BridgeActivity {
             if (this.bridge != null && this.bridge.getWebView() != null) {
                 String currentUrl = this.bridge.getWebView().getUrl();
                 String appUrl = this.bridge.getAppUrl();
-                if (currentUrl != null && appUrl != null && !currentUrl.startsWith(appUrl)) {
+                if (currentUrl != null && appUrl != null && (!currentUrl.startsWith(appUrl) || currentUrl.contains("viewer.html"))) {
                     applyImmersiveMode(false);
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                     this.bridge.getWebView().loadUrl(appUrl);
@@ -352,6 +426,114 @@ public class MainActivity extends BridgeActivity {
                 return getResources().getConfiguration().fontScale;
             } catch (Exception ignored) {}
             return 1.0f;
+        }
+    }
+
+    public class AndroidNativeWS {
+        private final OkHttpClient client = new OkHttpClient.Builder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build();
+        private final ConcurrentHashMap<Integer, WebSocket> sockets = new ConcurrentHashMap<>();
+
+        private void emitToJs(final String js) {
+            try {
+                if (bridge != null && bridge.getWebView() != null) {
+                    bridge.getWebView().post(() -> {
+                        try {
+                            if (bridge != null && bridge.getWebView() != null) {
+                                bridge.getWebView().evaluateJavascript(js, null);
+                            }
+                        } catch (Exception ignored) {}
+                    });
+                }
+            } catch (Exception ignored) {}
+        }
+
+        private String jsonStr(String s) {
+            if (s == null) return "null";
+            StringBuilder sb = new StringBuilder("\"");
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                switch (c) {
+                    case '"': sb.append("\\\""); break;
+                    case '\\': sb.append("\\\\"); break;
+                    case '\b': sb.append("\\b"); break;
+                    case '\f': sb.append("\\f"); break;
+                    case '\n': sb.append("\\n"); break;
+                    case '\r': sb.append("\\r"); break;
+                    case '\t': sb.append("\\t"); break;
+                    default:
+                        if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                        else sb.append(c);
+                }
+            }
+            sb.append("\"");
+            return sb.toString();
+        }
+
+        @JavascriptInterface
+        public void connect(final int id, final String url) {
+            try {
+                Request req = new Request.Builder().url(url).build();
+                WebSocket ws = client.newWebSocket(req, new WebSocketListener() {
+                    @Override
+                    public void onOpen(WebSocket webSocket, Response response) {
+                        emitToJs("window.__androidWsDispatch && window.__androidWsDispatch(" + id + ", 'open');");
+                    }
+
+                    @Override
+                    public void onMessage(WebSocket webSocket, String text) {
+                        emitToJs("window.__androidWsDispatch && window.__androidWsDispatch(" + id + ", 'message', " + jsonStr(text) + ", false);");
+                    }
+
+                    @Override
+                    public void onMessage(WebSocket webSocket, ByteString bytes) {
+                        String b64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+                        emitToJs("window.__androidWsDispatch && window.__androidWsDispatch(" + id + ", 'message', " + jsonStr(b64) + ", true);");
+                    }
+
+                    @Override
+                    public void onClosing(WebSocket webSocket, int code, String reason) {
+                        webSocket.close(code, reason);
+                    }
+
+                    @Override
+                    public void onClosed(WebSocket webSocket, int code, String reason) {
+                        sockets.remove(id);
+                        emitToJs("window.__androidWsDispatch && window.__androidWsDispatch(" + id + ", 'close', " + code + ", " + jsonStr(reason) + ");");
+                    }
+
+                    @Override
+                    public void onFailure(WebSocket webSocket, Throwable t, Response response) {
+                        sockets.remove(id);
+                        emitToJs("window.__androidWsDispatch && window.__androidWsDispatch(" + id + ", 'error', " + jsonStr(t.getMessage()) + ");");
+                        emitToJs("window.__androidWsDispatch && window.__androidWsDispatch(" + id + ", 'close', 1006, " + jsonStr(t.getMessage()) + ");");
+                    }
+                });
+                sockets.put(id, ws);
+            } catch (Exception e) {
+                emitToJs("window.__androidWsDispatch && window.__androidWsDispatch(" + id + ", 'error', " + jsonStr(e.getMessage()) + ");");
+            }
+        }
+
+        @JavascriptInterface
+        public void send(final int id, final String text) {
+            WebSocket ws = sockets.get(id);
+            if (ws != null) ws.send(text);
+        }
+
+        @JavascriptInterface
+        public void sendBinary(final int id, final String base64) {
+            WebSocket ws = sockets.get(id);
+            if (ws != null) ws.send(ByteString.decodeBase64(base64));
+        }
+
+        @JavascriptInterface
+        public void close(final int id, final int code, final String reason) {
+            WebSocket ws = sockets.remove(id);
+            if (ws != null) {
+                try { ws.close(code > 0 ? code : 1000, reason != null ? reason : ""); } catch (Exception ignored) {}
+            }
         }
     }
 }

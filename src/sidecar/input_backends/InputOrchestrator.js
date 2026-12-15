@@ -697,6 +697,7 @@ try {
 }
 
 // ── Native Addon Loading ─────────────────────────────────────────────────────────
+const _loggedControllerSlots = new Set();
 function _handleGamepad(msg) {
     const viewerId = msg.pad_id;
     if (!viewerId) return;
@@ -714,22 +715,30 @@ function _handleGamepad(msg) {
     if (slotIndex < 0) return;
 
     if (!_bridge) return;
-    
-    setTimeout(() => {
-        const eventPath = _bridge ? _bridge.getGamepadEventPath(slotIndex) : 'N/A';
-        console.log(`[DEBUG GAMEPAD] Allocated slot ${slotIndex} at ${eventPath}`);
-        
-        // Update active controllers JSON
-        const pth = path.join(require('os').tmpdir(), 'nearcade_active_controllers.json');
-        try {
-            let active = {};
-            if (fs.existsSync(pth)) active = JSON.parse(fs.readFileSync(pth, 'utf8'));
-            active[viewerId] = { slot: slotIndex, path: eventPath, profile: profileKey };
-            fs.writeFileSync(pth, JSON.stringify(active, null, 2));
-        } catch (e) {
-            console.error("Failed to write active_controllers.json:", e);
-        }
-    }, 300);
+
+    const slotKey = `${viewerId}:${slotIndex}`;
+    if (!_loggedControllerSlots.has(slotKey)) {
+        _loggedControllerSlots.add(slotKey);
+        setTimeout(() => {
+            if (!viewerSlots || !viewerSlots.has(viewerId)) {
+                _loggedControllerSlots.delete(slotKey);
+                return;
+            }
+            const eventPath = _bridge ? _bridge.getGamepadEventPath(slotIndex) : 'N/A';
+            console.log(`[DEBUG GAMEPAD] Allocated slot ${slotIndex} at ${eventPath}`);
+
+            // Update active controllers JSON
+            const pth = path.join(require('os').tmpdir(), 'nearcade_active_controllers.json');
+            try {
+                let active = {};
+                if (fs.existsSync(pth)) active = JSON.parse(fs.readFileSync(pth, 'utf8'));
+                active[viewerId] = { slot: slotIndex, path: eventPath, profile: profileKey };
+                fs.writeFileSync(pth, JSON.stringify(active, null, 2));
+            } catch (e) {
+                console.error("Failed to write active_controllers.json:", e);
+            }
+        }, 300);
+    }
 
     // Convert JS viewer bitmask to C++ W3C_BTN format and extract dpad as hx/hy
     // (profileKey enables the Switch Pro A/B, X/Y swap for this viewer's session)
@@ -1367,6 +1376,97 @@ function getViewerForSlot(slot) {
     return slotViewers.get(Number(slot)) || null;
 }
 
+const _mouseBuf = Buffer.alloc(12);
+
+function _mapAbsCoords(u, v, bounds) {
+    const cu = Math.max(0, Math.min(1, Number(u) || 0));
+    const cv = Math.max(0, Math.min(1, Number(v) || 0));
+    if (bounds && bounds.totalW > 0 && bounds.totalH > 0) {
+        const px = bounds.vx + cu * bounds.vw;
+        const py = bounds.vy + cv * bounds.vh;
+        return {
+            nx: Math.max(0, Math.min(65535, Math.round((px / bounds.totalW) * 65535))),
+            ny: Math.max(0, Math.min(65535, Math.round((py / bounds.totalH) * 65535)))
+        };
+    }
+    return {
+        nx: Math.round(cu * 65535),
+        ny: Math.round(cv * 65535)
+    };
+}
+
+function sendDesktopStylus(msg, bounds = null) {
+    if (!_bridge || !msg || typeof msg !== 'object') return false;
+    const { nx, ny } = _mapAbsCoords(msg.u, msg.v, bounds);
+    const flags = (msg.inRange ? 0x01 : 0) |
+                  (msg.down ? 0x02 : 0) |
+                  (msg.barrel ? 0x04 : 0) |
+                  (msg.eraser ? 0x08 : 0);
+    const pres = Math.max(0, Math.min(4095, Math.round((Number(msg.pressure) || 0) * 4095)));
+    const tx = Math.max(-90, Math.min(90, Math.round(Number(msg.tiltX) || 0)));
+    const ty = Math.max(-90, Math.min(90, Math.round(Number(msg.tiltY) || 0)));
+    _mouseBuf[0] = 0x07; // PKT::STYLUS
+    _mouseBuf[1] = flags;
+    _mouseBuf.writeUInt16LE(nx, 2);
+    _mouseBuf.writeUInt16LE(ny, 4);
+    _mouseBuf.writeUInt16LE(pres, 6);
+    _mouseBuf.writeInt8(tx, 8);
+    _mouseBuf.writeInt8(ty, 9);
+    _bridge.submitInputPacket(_mouseBuf.subarray(0, 10));
+    return true;
+}
+
+function sendDesktopTouch(msg, bounds = null) {
+    if (!_bridge || !msg || typeof msg !== 'object') return false;
+    const { nx, ny } = _mapAbsCoords(msg.u, msg.v, bounds);
+    const slot = Math.max(0, Math.min(9, parseInt(msg.slot, 10) || 0));
+    const mode = Math.max(0, Math.min(2, parseInt(msg.mode, 10) || 0));
+    _mouseBuf[0] = 0x08; // PKT::TOUCH
+    _mouseBuf[1] = slot;
+    _mouseBuf[2] = mode;
+    _mouseBuf.writeUInt16LE(nx, 3);
+    _mouseBuf.writeUInt16LE(ny, 5);
+    _bridge.submitInputPacket(_mouseBuf.subarray(0, 7));
+    return true;
+}
+/**
+ * Injects real OS mouse/scroll/key events via uinputBridge (PKT::MOUSE_REL/BTN/WHEEL/KEY)
+ * for virtual display / desktop control.
+ */
+function sendDesktopMouse(msg) {
+    if (!_bridge || !msg || typeof msg !== 'object') return false;
+    const action = String(msg.action || '');
+    if (action === 'move') {
+        const dx = Math.max(-2048, Math.min(2048, Math.round(Number(msg.dx) || 0)));
+        const dy = Math.max(-2048, Math.min(2048, Math.round(Number(msg.dy) || 0)));
+        if (dx === 0 && dy === 0) return false;
+        _mouseBuf[0] = 0x02; // PKT::MOUSE_REL
+        _mouseBuf.writeInt16LE(dx, 1);
+        _mouseBuf.writeInt16LE(dy, 3);
+        _bridge.submitInputPacket(_mouseBuf.subarray(0, 5));
+        return true;
+    }
+    if (action === 'btn') {
+        const btnIdx = Number(msg.button) || 0; // 0=left, 1=middle, 2=right
+        const mask = btnIdx === 2 ? 0x02 : (btnIdx === 1 ? 0x04 : 0x01);
+        _mouseBuf[0] = 0x04; // PKT::MOUSE_BTN
+        _mouseBuf[1] = mask;
+        _mouseBuf[2] = msg.down ? 1 : 0;
+        _bridge.submitInputPacket(_mouseBuf.subarray(0, 3));
+        return true;
+    }
+    if (action === 'wheel') {
+        const dy = Math.max(-1200, Math.min(1200, Math.round(Number(msg.dy) || 0)));
+        const dx = Math.max(-1200, Math.min(1200, Math.round(Number(msg.dx) || 0)));
+        _mouseBuf[0] = 0x05; // PKT::WHEEL
+        _mouseBuf.writeInt16LE(dy, 1);
+        _mouseBuf.writeInt16LE(dx, 3);
+        _bridge.submitInputPacket(_mouseBuf.subarray(0, 5));
+        return true;
+    }
+    return false;
+}
+
 // ── CONFIDENCE DECAY LOOP ────────────────────────────────────────────────────
 setInterval(() => {
     if (!decayEnabled || tournamentMode) return;
@@ -1407,4 +1507,4 @@ const _inactivityReaper = setInterval(() => {
 }, 15000);
 if (_inactivityReaper.unref) _inactivityReaper.unref();
 
-module.exports = { init, send, sendBinary, destroy, events, getViewerForSlot, setHidMaestroEnabled, setWindowsExperimentalEnabled, setAndroidExperimentalEnabled, get _bridge() { return _bridge; } };
+module.exports = { init, send, sendBinary, sendDesktopMouse, sendDesktopStylus, sendDesktopTouch, destroy, events, getViewerForSlot, setHidMaestroEnabled, setWindowsExperimentalEnabled, setAndroidExperimentalEnabled, get _bridge() { return _bridge; } };

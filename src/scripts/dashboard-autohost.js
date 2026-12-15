@@ -46,12 +46,54 @@ function switchAutoHostTab(tabName) {
     }
   });
 
+  const navActions = document.querySelector('.autohost-navbar-actions');
+  if (navActions) {
+    navActions.style.display = tabName === 'monitor' ? 'none' : 'flex';
+  }
+
   if (tabName === 'setup' && (!_allDetectedGames || _allDetectedGames.length === 0)) {
     loadAutoHostGames();
   } else if (tabName === 'monitor') {
     renderMonitorInstances();
   } else if (tabName === 'settings') {
     checkAutoHostPreflight();
+    const domInp = document.getElementById('autoInstanceDomain');
+    if (domInp && typeof appConfig !== 'undefined') {
+      domInp.value = appConfig.instanceDomain || '';
+    }
+    const ckToggle = document.getElementById('autoControllerKbmToggle');
+    if (ckToggle && typeof appConfig !== 'undefined') {
+      ckToggle.classList.toggle('on', appConfig.autoHostControllerAndKbm !== false);
+    }
+  }
+}
+
+function toggleAutoHostControllerKbm() {
+  const el = document.getElementById('autoControllerKbmToggle');
+  if (!el) return;
+  const enabled = el.classList.toggle('on');
+  if (typeof appConfig !== 'undefined') {
+    appConfig.autoHostControllerAndKbm = enabled;
+    if (typeof saveAppConfigToElectron === 'function') saveAppConfigToElectron();
+    if (typeof syncToNode === 'function') syncToNode();
+  }
+}
+
+function saveAutoInstanceDomain() {
+  const domInp = document.getElementById('autoInstanceDomain');
+  const statusEl = document.getElementById('autoInstanceDomainStatus');
+  if (!domInp) return;
+  const cleaned = domInp.value.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  domInp.value = cleaned;
+  if (typeof appConfig !== 'undefined') {
+    appConfig.instanceDomain = cleaned;
+    if (typeof saveAppConfigToElectron === 'function') saveAppConfigToElectron();
+    if (typeof syncToNode === 'function') syncToNode();
+  }
+  if (statusEl) {
+    statusEl.textContent = cleaned ? `Saved: ${cleaned}` : 'Cleared (using active tunnel URL)';
+    statusEl.style.color = '#22c55e';
+    setTimeout(() => { statusEl.textContent = ''; }, 2500);
   }
 }
 
@@ -139,6 +181,7 @@ function checkAutoHostPreflight() {
 }
 
 function loadAutoHostGames(force) {
+  renderTopFreeGames();
   if (_autoSteamLoading && !force) return Promise.resolve();
   _autoSteamLoading = true;
 
@@ -174,6 +217,80 @@ function loadAutoHostGames(force) {
 
 function loadAutoHostSteamGames(force) {
   return loadAutoHostGames(force);
+}
+
+const TOP_FREE_GAMES = [
+  { name: 'PICO PARK: Classic Edition', tag: '2-10P Local Co-Op', source: 'Steam', appId: '461040' },
+  { name: 'Spelunky Classic HD', tag: '4P Local Co-Op', source: 'Free Download', artAppId: '239350', url: 'https://spelunkyworld.com/original.html' },
+  { name: 'DYO', tag: '2P Splitscreen Co-Op', source: 'Steam', appId: '791470' },
+  { name: 'The Expendabros', tag: '4P Local Co-Op', source: 'Steam', appId: '312990' },
+  { name: 'Relic Hunters Zero: Remix', tag: '2P Local Co-Op', source: 'Steam', appId: '382490' },
+  { name: 'Castle Crashers (Demo)', tag: '4P Local Co-Op', source: 'Steam', appId: '204360' },
+  { name: 'Super Crate Box', tag: 'Local Pass & Play', source: 'Steam', appId: '212800' },
+  { name: 'FPS Chess', tag: '2P Local / Party', source: 'Steam', appId: '2028850' },
+  { name: 'Soldat', tag: '2D Local / LAN Arena', source: 'Steam', appId: '638490' },
+  { name: 'One Troll Army', tag: 'Local / Twitch Co-Op', source: 'Steam', appId: '438680' },
+  { name: 'Clone Hero', tag: '4P Local Rhythm', source: 'Free Download', url: 'https://clonehero.net/' },
+  { name: 'YARG', tag: '4P Local Band', source: 'Free Download', url: 'https://yarg.in/' },
+  { name: 'SuperTuxKart', tag: '4P Splitscreen Kart', source: 'Free Download', url: 'https://supertuxkart.net/Download' },
+  { name: "Dr. Robotnik's Ring Racers", tag: '4P Splitscreen Kart', source: 'Free Download', thumb: 'https://opengraph.githubassets.com/1/KartKrewDev/RingRacers', url: 'https://www.kartkrew.org/' },
+  { name: 'Sonic Robo Blast 2', tag: '2P Splitscreen Co-Op', source: 'Free Download', thumb: 'https://opengraph.githubassets.com/1/STJr/SRB2', url: 'https://www.srb2.org/' },
+  { name: 'Mari0', tag: '4P Local Co-Op', source: 'Free Download', thumb: 'https://stabyourself.net/images/screenshots/mari0-thumb1.png', url: 'https://stabyourself.net/mari0/' },
+  { name: 'StepMania', tag: '2P Local Rhythm', source: 'Free Download', thumb: 'https://opengraph.githubassets.com/1/stepmania/stepmania', url: 'https://www.stepmania.com/' },
+  { name: 'Ikemen GO', tag: '2-4P Local Fighter', source: 'Free Download', url: 'https://github.com/ikemen-engine/Ikemen-GO' },
+  { name: 'Bombermaaan', tag: '5P Local Bomb Battle', source: 'Free Download', thumb: 'https://opengraph.githubassets.com/1/bjaraujo/Bombermaaan', url: 'https://bombermaaan.sourceforge.net/' },
+  { name: 'OpenClonk', tag: '4P Splitscreen Co-Op', source: 'Free Download', thumb: 'https://opengraph.githubassets.com/1/openclonk/openclonk', url: 'https://www.openclonk.org/' }
+];
+
+function toggleTopFreeGames() {
+  const grid = document.getElementById('topFreeGamesGrid');
+  const btn = document.getElementById('topFreeGamesToggleBtn');
+  if (!grid || !btn) return;
+  const hidden = grid.style.display === 'none';
+  grid.style.display = hidden ? 'grid' : 'none';
+  btn.textContent = hidden ? 'Hide' : 'Show (20)';
+}
+
+function installTopFreeGame(idx) {
+  const g = TOP_FREE_GAMES[idx];
+  if (!g) return;
+  const installed = (typeof _allDetectedGames !== 'undefined' && Array.isArray(_allDetectedGames))
+    ? _allDetectedGames.find(item => item.name && item.name.toLowerCase().includes(g.name.toLowerCase().split(':')[0].replace(' (demo)', '')))
+    : null;
+  if (installed && typeof selectAutoGame === 'function') {
+    selectAutoGame(installed);
+    return;
+  }
+  if (g.url) {
+    window.open(g.url, '_blank');
+  } else if (g.appId) {
+    window.open(`steam://install/${g.appId}`, '_blank');
+  }
+}
+
+function renderTopFreeGames() {
+  const grid = document.getElementById('topFreeGamesGrid');
+  if (!grid) return;
+  const port = _getAutoHostPort();
+  grid.innerHTML = TOP_FREE_GAMES.map((g, idx) => {
+    const steamId = g.artAppId || g.appId;
+    const thumb = g.thumb
+      ? g.thumb
+      : (steamId
+        ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${steamId}/header.jpg`
+        : `http://localhost:${port}/api/autohost/free-game-thumb?url=${encodeURIComponent(g.url || '')}&q=${encodeURIComponent(g.name)}`);
+    const thumbHtml = `<img src="${thumb}" alt="" loading="lazy" style="width: 100%; height: 68px; object-fit: cover; border-radius: 6px; margin-bottom: 6px; background: #0a0c10;" onerror="this.outerHTML='<div style=\\'width:100%;height:68px;border-radius:6px;margin-bottom:6px;background:linear-gradient(135deg,rgba(255,107,53,0.16),rgba(20,24,33,0.9));display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:var(--accent);\\'>${g.source}</div>';" />`;
+    return `
+      <div style="background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px;">
+        <div>
+          ${thumbHtml}
+          <div style="font-size: 12px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${g.name}">${g.name}</div>
+          <div style="font-size: 10px; color: var(--muted); margin-top: 2px;">${g.tag} · ${g.source}</div>
+        </div>
+        <button type="button" class="autohost-btn-sm" style="width: 100%; padding: 5px 8px; font-size: 11px;" onclick="installTopFreeGame(${idx})">${g.appId ? 'Install via Steam' : 'Get Free'}</button>
+      </div>
+    `;
+  }).join('');
 }
 
 function filterAutoGames(filter) {
@@ -324,6 +441,30 @@ function onAutoGamePicked(quiet) {
 // MONITOR TAB CONTROLLER: Mini Dashboard Interface
 // ═══════════════════════════════════════════════════════════════
 
+function _findWorkerForHost(curStatus, h) {
+  if (!curStatus || !h) return null;
+  if (Array.isArray(curStatus.workers) && curStatus.workers.length > 0) {
+    return curStatus.workers.find(w => w.command === h.cmd || (w.title && w.title === h.name)) || null;
+  }
+  if (curStatus.running && (curStatus.command === h.cmd || (curStatus.title && curStatus.title === h.name))) {
+    return {
+      port: curStatus.workerPort,
+      title: curStatus.title,
+      command: curStatus.command,
+      startedAt: curStatus.workerStartedAt,
+      uptime: curStatus.workerUptime,
+      viewers: curStatus.viewers,
+      tunnelUrl: curStatus.tunnelUrl,
+      tunnelProvider: curStatus.tunnelProvider,
+      display: curStatus.workerDisplay,
+      audio: curStatus.workerAudio,
+      arcadeError: curStatus.arcadeError,
+      arcadeListed: curStatus.arcadeListed
+    };
+  }
+  return null;
+}
+
 function renderMonitorInstances() {
   const list = document.getElementById('autoMonitorInstancesList');
   if (!list) return;
@@ -332,7 +473,7 @@ function renderMonitorInstances() {
   const curStatus = (typeof currentGameStatus !== 'undefined') ? currentGameStatus : { running: false };
 
   const runningBadge = document.getElementById('autoMonitorRunningBadge');
-  const liveCount = curStatus.running ? 1 : 0;
+  const liveCount = Array.isArray(curStatus.workers) ? curStatus.workers.length : (curStatus.running ? 1 : 0);
   if (runningBadge) runningBadge.textContent = `${liveCount} Live`;
 
   if (hosts.length === 0) {
@@ -343,16 +484,21 @@ function renderMonitorInstances() {
 
   let html = '';
   hosts.forEach(h => {
-    const isRunning = curStatus.running && curStatus.command === h.cmd;
+    const isRunning = !!_findWorkerForHost(curStatus, h);
     const isSelected = _selectedMonitorHostId === h.id || (!_selectedMonitorHostId && isRunning);
 
+    const thumbHtml = h.thumbnail
+      ? `<img src="${h.thumbnail}" alt="" style="width: 24px; height: 24px; border-radius: 5px; object-fit: cover; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.08);" />`
+      : '';
+
     html += `
-      <div class="autohost-instance-item ${isSelected ? 'active' : ''}" onclick="selectMonitorInstance(${h.id})">
-        <div style="display: flex; align-items: center; gap: 8px; overflow: hidden;">
-          <div class="autohost-status-dot ${isRunning ? 'active' : ''}"></div>
+      <div class="autohost-instance-item ${isSelected ? 'active' : ''}" onclick="selectMonitorInstance(${JSON.stringify(h.id).replace(/"/g, '&quot;')})" title="${h.name}">
+        <div style="display: flex; align-items: center; gap: 8px; overflow: hidden; min-width: 0;">
+          <div class="autohost-status-dot ${isRunning ? 'active' : ''}" style="flex-shrink: 0;"></div>
+          ${thumbHtml}
           <div style="font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${h.name}</div>
         </div>
-        <div style="font-size: 10px; color: ${isRunning ? '#22c55e' : 'var(--muted)'}; font-weight: 600;">
+        <div style="font-size: 10px; color: ${isRunning ? '#22c55e' : 'var(--muted)'}; font-weight: 600; flex-shrink: 0;">
           ${isRunning ? 'ACTIVE' : 'OFFLINE'}
         </div>
       </div>
@@ -361,10 +507,31 @@ function renderMonitorInstances() {
 
   list.innerHTML = html;
 
-  if (!_selectedMonitorHostId && hosts.length > 0) {
-    const runningHost = hosts.find(h => curStatus.running && curStatus.command === h.cmd);
-    selectMonitorInstance(runningHost ? runningHost.id : hosts[0].id);
+  if (hosts.length > 0) {
+    const runningHost = hosts.find(h => curStatus.running && (curStatus.command === h.cmd || (curStatus.title && curStatus.title === h.name)));
+    const targetId = _selectedMonitorHostId && hosts.some(h => h.id === _selectedMonitorHostId)
+      ? _selectedMonitorHostId
+      : (runningHost ? runningHost.id : hosts[0].id);
+    selectMonitorInstance(targetId);
   }
+}
+
+function _formatTunnelProvider(raw, fallback) {
+  const key = String(raw || '').trim().toLowerCase();
+  const map = {
+    'cloudflared': 'Cloudflare',
+    'cloudflare': 'Cloudflare',
+    'vps-sfu': 'VPS SFU',
+    'vps': 'VPS Relay',
+    'p2p': 'P2P',
+    'localtunnel': 'Localtunnel',
+    'serveo': 'Serveo',
+    'portforward': 'Port Forward',
+    'default': 'Default'
+  };
+  if (map[key]) return map[key];
+  if (raw && String(raw).trim()) return String(raw).trim();
+  return fallback || 'Default';
 }
 
 function selectMonitorInstance(id) {
@@ -381,8 +548,12 @@ function selectMonitorInstance(id) {
   const viewersVal = document.getElementById('autoMonitorViewers');
   const launchBtn = document.getElementById('autoMonitorLaunchBtn');
   const stopBtn = document.getElementById('autoMonitorStopBtn');
+  const shareBtn = document.getElementById('autoMonitorShareBtn');
   const placeholder = document.getElementById('autoMonitorPlaceholder');
+  const placeholderTitle = document.getElementById('autoMonitorPlaceholderTitle');
+  const placeholderSub = document.getElementById('autoMonitorPlaceholderSub');
   const iframe = document.getElementById('autoMonitorIframe');
+  const previewImg = document.getElementById('autoMonitorPreviewImg');
 
   document.querySelectorAll('#autoMonitorInstancesList .autohost-instance-item').forEach(el => {
     el.classList.toggle('active', el.textContent.includes(h ? h.name : '___'));
@@ -399,39 +570,106 @@ function selectMonitorInstance(id) {
     return;
   }
 
-  const isRunning = curStatus.running && curStatus.command === h.cmd;
+  const hostWorker = _findWorkerForHost(curStatus, h);
+  const isRunning = !!hostWorker;
+  if (isRunning && window._autoHostLaunchingMap) delete window._autoHostLaunchingMap[h.id];
+  const launchUntil = (window._autoHostLaunchingMap && window._autoHostLaunchingMap[h.id]) || 0;
+  const isStarting = !isRunning && launchUntil > Date.now();
 
   if (targetTitle) targetTitle.textContent = h.name;
   if (targetTag) {
-    targetTag.textContent = isRunning ? 'Running' : 'Standby';
-    targetTag.style.color = isRunning ? '#22c55e' : 'var(--muted)';
+    const updateUptimeTag = () => {
+      let runLabel = 'Running';
+      const elapsedSec = (hostWorker && hostWorker.startedAt)
+        ? Math.max(0, Math.floor((Date.now() - hostWorker.startedAt) / 1000))
+        : (hostWorker && typeof hostWorker.uptime === 'number' ? Math.max(0, Math.floor(hostWorker.uptime)) : null);
+      if (isRunning && elapsedSec !== null) {
+        const mins = Math.floor(elapsedSec / 60);
+        const rem = String(elapsedSec % 60).padStart(2, '0');
+        runLabel = `Live · ${mins}:${rem}`;
+      }
+      targetTag.textContent = isRunning ? runLabel : (isStarting ? 'Starting...' : 'Standby');
+    };
+    updateUptimeTag();
+    targetTag.style.color = isRunning ? '#22c55e' : (isStarting ? '#f59e0b' : 'var(--muted)');
+    if (window._autoMonitorUptimeTimer) clearInterval(window._autoMonitorUptimeTimer);
+    if (isRunning) {
+      window._autoMonitorUptimeTimer = setInterval(updateUptimeTag, 1000);
+    }
   }
   if (statusDot) statusDot.classList.toggle('active', isRunning);
-  if (tunnelVal) tunnelVal.textContent = h.tunnel || 'Default';
-  if (viewersVal) viewersVal.textContent = isRunning ? `${curStatus.viewers || 0} Players` : '0 Players';
+  if (tunnelVal) {
+    const provRaw = (isRunning && hostWorker.tunnelProvider) ? hostWorker.tunnelProvider : h.tunnel;
+    const tunnelLabel = _formatTunnelProvider(provRaw, 'Default');
+    tunnelVal.textContent = tunnelLabel;
+    tunnelVal.title = (isRunning && hostWorker.tunnelUrl) ? `${tunnelLabel} (${hostWorker.tunnelUrl})` : tunnelLabel;
+  }
+  if (viewersVal) {
+    const vCount = isRunning ? (hostWorker.viewers || 0) : 0;
+    viewersVal.textContent = `${vCount} ${vCount === 1 ? 'Player' : 'Players'}`;
+  }
 
   if (isRunning) {
-    if (launchBtn) launchBtn.style.display = 'none';
-    if (stopBtn) stopBtn.style.display = 'inline-block';
-    if (placeholder) placeholder.style.display = 'none';
-    if (iframe) {
-      iframe.style.display = 'block';
-      if (!iframe.src || !iframe.src.includes('host-minimal.html')) {
-        iframe.src = '/pages/host-minimal.html?auto=1';
-      }
+    if (launchBtn) {
+      launchBtn.style.display = 'none';
+      launchBtn.disabled = false;
+      launchBtn.textContent = 'Launch Session';
     }
-  } else {
-    if (launchBtn) launchBtn.style.display = 'inline-block';
-    if (stopBtn) stopBtn.style.display = 'none';
-    if (placeholder) placeholder.style.display = 'flex';
+    if (stopBtn) stopBtn.style.display = 'inline-block';
+    if (shareBtn) shareBtn.style.display = 'inline-block';
     if (iframe) {
       iframe.style.display = 'none';
       iframe.src = '';
     }
+    if (previewImg) {
+      const targetPort = (hostWorker && hostWorker.port) || _getAutoHostPort();
+      if (window._autoMonitorPreviewPort !== targetPort) {
+        window._autoMonitorPreviewPort = targetPort;
+        if (placeholder) placeholder.style.display = 'flex';
+        if (placeholderTitle) placeholderTitle.textContent = 'Connecting to Sandbox Stream...';
+        if (placeholderSub) placeholderSub.textContent = 'Waiting for first 60 fps frame from isolated Xvfb display.';
+        previewImg.style.opacity = '0';
+        previewImg.style.display = 'block';
+        previewImg.onload = () => {
+          previewImg.style.opacity = '1';
+          if (placeholder) placeholder.style.display = 'none';
+        };
+        previewImg.src = `http://localhost:${targetPort}/api/worker-preview-stream?t=${Date.now()}`;
+      }
+    }
+  } else {
+    if (launchBtn) {
+      launchBtn.style.display = 'inline-block';
+      launchBtn.disabled = !!isStarting;
+      launchBtn.textContent = isStarting ? 'Launching...' : 'Launch Session';
+      launchBtn.style.opacity = isStarting ? '0.65' : '1';
+      launchBtn.style.cursor = isStarting ? 'wait' : 'pointer';
+    }
+    if (stopBtn) stopBtn.style.display = 'none';
+    if (shareBtn) shareBtn.style.display = 'none';
+    if (placeholder) placeholder.style.display = 'flex';
+    if (placeholderTitle) placeholderTitle.textContent = 'Isolated Sandbox Display';
+    if (placeholderSub) placeholderSub.textContent = 'Headless sessions run in an isolated Xvfb display with hardware input protection. Launch to stream and preview live at 60 fps.';
+    if (iframe) {
+      iframe.style.display = 'none';
+      iframe.src = '';
+    }
+    if (previewImg) {
+      previewImg.style.display = 'none';
+      previewImg.style.opacity = '0';
+      previewImg.onload = null;
+      previewImg.removeAttribute('src');
+    }
+    window._autoMonitorPreviewPort = null;
   }
 }
 
 function openMonitorFullscreen() {
+  const curStatus = (typeof currentGameStatus !== 'undefined') ? currentGameStatus : { running: false };
+  if (curStatus.running && curStatus.workerPort) {
+    window.open(`http://localhost:${curStatus.workerPort}/api/worker-preview-stream`, '_blank', 'width=1280,height=720,menubar=no,toolbar=no,location=no');
+    return;
+  }
   const hosts = (typeof appConfig !== 'undefined' && appConfig.autoHosts) ? appConfig.autoHosts : [];
   const h = hosts.find(item => item.id === _selectedMonitorHostId) || hosts[0];
   const title = h ? h.name : 'Auto-Host';
@@ -440,6 +678,11 @@ function openMonitorFullscreen() {
 }
 
 function openMonitorPopout() {
+  const curStatus = (typeof currentGameStatus !== 'undefined') ? currentGameStatus : { running: false };
+  if (curStatus.running && curStatus.workerPort) {
+    window.open(`http://localhost:${curStatus.workerPort}/api/worker-preview-stream`, '_blank', 'width=1280,height=720,menubar=no,toolbar=no,location=no');
+    return;
+  }
   const hosts = (typeof appConfig !== 'undefined' && appConfig.autoHosts) ? appConfig.autoHosts : [];
   const h = hosts.find(item => item.id === _selectedMonitorHostId) || hosts[0];
   const title = h ? h.name : 'Auto-Host';
@@ -544,12 +787,21 @@ function buildAutoHostCommand(h) {
   return `./bin/start-arcade.sh --game-name ${shellQuote(h.name || 'Auto-Host')}${tunnel}`;
 }
 
-function deployCurrentAutoHost() {
+function deployCurrentAutoHost(targetHostId) {
   const curStatus = (typeof currentGameStatus !== 'undefined') ? currentGameStatus : { running: false };
-  if (curStatus.running) {
-    killGame();
+  const hosts = (typeof appConfig !== 'undefined' && appConfig.autoHosts) ? appConfig.autoHosts : [];
+  const targetHost = targetHostId ? hosts.find(item => item.id === targetHostId) : null;
+  if (targetHost && _findWorkerForHost(curStatus, targetHost)) {
+    killGame(targetHost);
     return;
   }
+  const trackKey = targetHostId || _selectedMonitorHostId || '_current';
+  window._autoHostLaunchingMap = window._autoHostLaunchingMap || {};
+  if (window._autoHostLaunchingMap[trackKey] && Date.now() < window._autoHostLaunchingMap[trackKey]) {
+    return;
+  }
+  window._autoHostLaunchingMap[trackKey] = Date.now() + 15000;
+  if (typeof renderMonitorInstances === 'function') renderMonitorInstances();
 
   const nameInput = document.getElementById('autoName');
   const cmdInput = document.getElementById('autoCmd');
@@ -601,8 +853,9 @@ function launchAutoHostById(id) {
   if (nameInput) nameInput.value = h.name;
   if (cmdInput) cmdInput.value = h.cmd;
   selectAutoTunnelProvider(h.tunnel || 'default');
+  if (typeof selectAutoMaxPlayers === 'function') selectAutoMaxPlayers(h.maxPlayers || '4');
 
-  deployCurrentAutoHost();
+  deployCurrentAutoHost(h.id);
 }
 
 function editAutoHostById(id) {
@@ -652,31 +905,83 @@ function onAutoHostPresetSelected(val) {
   }
 }
 
-function copyActiveArcadeLink() {
-  const curStatus = (typeof currentGameStatus !== 'undefined') ? currentGameStatus : { running: false };
-  if (curStatus.tunnelUrl) {
-    const cleanUrl = curStatus.tunnelUrl.replace(/\/$/, '');
-    navigator.clipboard.writeText(cleanUrl).then(() => {
-      alert('Arcade link copied to clipboard: ' + cleanUrl);
-    }).catch(() => {
+async function copyActiveArcadeLink(ev) {
+  const btn = (ev && ev.currentTarget) ? ev.currentTarget : (typeof event !== 'undefined' && event && event.currentTarget ? event.currentTarget : null);
+  const flashBtn = (msg) => {
+    if (btn && btn.tagName === 'BUTTON') {
+      const prev = btn.textContent;
+      btn.textContent = msg;
+      setTimeout(() => { btn.textContent = prev; }, 1800);
+    }
+  };
+
+  const port = _getAutoHostPort();
+  let curStatus = (typeof currentGameStatus !== 'undefined') ? currentGameStatus : { running: false };
+  try {
+    const freshRes = await fetch(`http://localhost:${port}/api/status`, { signal: AbortSignal.timeout(1500) });
+    if (freshRes.ok) {
+      curStatus = await freshRes.json();
+      if (typeof currentGameStatus !== 'undefined') Object.assign(currentGameStatus, curStatus);
+    }
+  } catch (_) { }
+
+  const hosts = (typeof appConfig !== 'undefined' && appConfig.autoHosts) ? appConfig.autoHosts : [];
+  const selHost = hosts.find(item => item.id === _selectedMonitorHostId) || null;
+  const selWorker = _findWorkerForHost(curStatus, selHost);
+  const rawUrl = (selWorker && selWorker.tunnelUrl) || curStatus.tunnelUrl || '';
+  if (!rawUrl) {
+    flashBtn('Tunnel Not Ready');
+    return;
+  }
+  const cleanUrl = rawUrl.replace(/\/$/, '');
+  try {
+    const probe = await fetch(cleanUrl, { method: 'HEAD', signal: AbortSignal.timeout(2500) });
+    if (!probe.ok && probe.status >= 400) {
+      flashBtn('Link Not Live Yet');
+      return;
+    }
+  } catch (_) {
+    flashBtn('Link Not Live Yet');
+    return;
+  }
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(cleanUrl).then(() => flashBtn('Copied!')).catch(() => {
       alert('Share URL: ' + cleanUrl);
     });
+  } else {
+    alert('Share URL: ' + cleanUrl);
   }
 }
 
 function openAutoHostTerminal() {
-  deployCurrentAutoHost();
+  deployCurrentAutoHost(h.id);
 }
 
-async function killGame() {
+async function killGame(explicitHost) {
+  const curStatus = (typeof currentGameStatus !== 'undefined') ? currentGameStatus : { running: false };
+  const hosts = (typeof appConfig !== 'undefined' && appConfig.autoHosts) ? appConfig.autoHosts : [];
+  const selHost = explicitHost || hosts.find(item => item.id === _selectedMonitorHostId) || null;
+  const selWorker = _findWorkerForHost(curStatus, selHost);
   const showConfirm = typeof showAppConfirm === 'function' ? showAppConfirm : window.confirm;
-  if (await showConfirm('Stop Game', 'Stop the running game session?', 'Stop', 'Cancel')) {
+  const label = selHost ? selHost.name : 'the running game session';
+  if (await showConfirm('Stop Game', `Stop ${label}?`, 'Stop', 'Cancel')) {
     const port = _getAutoHostPort();
-    fetch(`http://localhost:${port}/api/restart-game`, {
+    await fetch(`http://localhost:${port}/api/restart-game`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: 'KILL_ONLY' })
-    });
+      body: JSON.stringify({
+        command: 'KILL_ONLY',
+        workerPort: selWorker ? selWorker.port : undefined,
+        presetName: selHost ? selHost.name : undefined
+      })
+    }).catch(() => { });
+    if (selHost && window._autoHostLaunchingMap) delete window._autoHostLaunchingMap[selHost.id];
+    if (typeof currentGameStatus !== 'undefined' && Array.isArray(currentGameStatus.workers) && selWorker) {
+      currentGameStatus.workers = currentGameStatus.workers.filter(w => w.port !== selWorker.port);
+      currentGameStatus.running = currentGameStatus.workers.length > 0;
+    }
+    if (typeof renderMonitorInstances === 'function') renderMonitorInstances();
   }
 }
 
@@ -728,16 +1033,42 @@ function renderAutoHosts() {
 
   const teleDot = document.getElementById('autoTeleDot');
   const teleText = document.getElementById('autoTeleStatusText');
-  const teleLinkBtn = document.getElementById('autoTeleLinkBtn');
+  const teleDisplay = document.getElementById('autoTeleDisplay');
+  const teleAudio = document.getElementById('autoTeleAudio');
+  const teleTunnel = document.getElementById('autoTeleTunnel');
 
   if (teleDot) teleDot.classList.toggle('active', isAnyRunning);
   if (teleText) {
-    teleText.textContent = isAnyRunning
-      ? 'Live - Isolated session running'
-      : 'Standby - Ready to deploy';
+    if (isAnyRunning && curStatus.arcadeError) {
+      teleText.textContent = `⚠ URL / Arcade Error: ${curStatus.arcadeError}`;
+      teleText.style.color = '#f87171';
+    } else {
+      teleText.style.color = '';
+      teleText.textContent = isAnyRunning
+        ? 'Isolated Sandbox Active'
+        : 'Standby';
+    }
   }
-  if (teleLinkBtn) {
-    teleLinkBtn.style.display = (isAnyRunning && curStatus.tunnelUrl) ? 'inline-block' : 'none';
+  if (teleDisplay) {
+    if (isAnyRunning && curStatus.workerDisplay) {
+      teleDisplay.textContent = `Display: ${curStatus.workerDisplay}`;
+      teleDisplay.style.display = 'inline-block';
+    } else {
+      teleDisplay.style.display = 'none';
+    }
+  }
+  if (teleAudio) {
+    if (isAnyRunning && curStatus.workerAudio) {
+      teleAudio.textContent = `Audio: ${curStatus.workerAudio}`;
+      teleAudio.style.display = 'inline-block';
+    } else {
+      teleAudio.style.display = 'none';
+    }
+  }
+  if (teleTunnel) {
+    const tLabel = isAnyRunning ? _formatTunnelProvider(curStatus.tunnelProvider, 'Default') : 'default';
+    teleTunnel.textContent = `Tunnel: ${tLabel}`;
+    teleTunnel.title = (isAnyRunning && curStatus.tunnelUrl) ? curStatus.tunnelUrl : tLabel;
   }
 
   if (_activeAutoTab === 'monitor') {
@@ -753,7 +1084,7 @@ function renderAutoHosts() {
 
   let html = '';
   hosts.forEach(h => {
-    const isRunning = curStatus.running && curStatus.command === h.cmd;
+    const isRunning = curStatus.running && (curStatus.command === h.cmd || (curStatus.title && curStatus.title === h.name));
     const tunnelLabel = h.tunnel && h.tunnel !== 'default' ? h.tunnel : 'global default';
 
     html += `
@@ -779,6 +1110,125 @@ function renderAutoHosts() {
   });
 
   list.innerHTML = html;
+}
+
+// ── Import Game Modal (AppImage / EXE / ZIP) ──────────────────────────
+let _importThumbBase64 = null;
+
+function openImportGameModal() {
+  const modal = document.getElementById('importGameModal');
+  if (!modal) return;
+  const fInp = document.getElementById('importGameFile');
+  const nInp = document.getElementById('importGameName');
+  const tInp = document.getElementById('importGameThumbFile');
+  const tPrev = document.getElementById('importGameThumbPreview');
+  const statusEl = document.getElementById('importGameStatus');
+  if (fInp) fInp.value = '';
+  if (nInp) nInp.value = '';
+  if (tInp) tInp.value = '';
+  if (tPrev) { tPrev.src = ''; tPrev.style.display = 'none'; }
+  if (statusEl) statusEl.style.display = 'none';
+  _importThumbBase64 = null;
+  modal.classList.add('open');
+}
+
+function closeImportGameModal() {
+  const modal = document.getElementById('importGameModal');
+  if (modal) modal.classList.remove('open');
+}
+
+function onImportGameFilePicked(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const nameInp = document.getElementById('importGameName');
+  if (nameInp && !nameInp.value.trim()) {
+    const raw = file.name
+      .replace(/\.(appimage|exe|zip|x86_64|sh)$/i, '')
+      .replace(/(?:[-_.]+(x86_64|amd64|x64|win64|win32|linux|macos|darwin|mac|portable|setup|v?\d+(?:\.\d+)*))+$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const UPPER = new Set(['hd', 'vr', '3d', '2d', 'ii', 'iii', 'iv', 'dx', 'ex']);
+    nameInp.value = raw.split(' ').map(w => UPPER.has(w.toLowerCase()) ? w.toUpperCase() : (w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
+  }
+}
+
+function onImportThumbPicked(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    _importThumbBase64 = reader.result;
+    const prev = document.getElementById('importGameThumbPreview');
+    if (prev) {
+      prev.src = reader.result;
+      prev.style.display = 'block';
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
+async function submitImportGame() {
+  const fInp = document.getElementById('importGameFile');
+  const nInp = document.getElementById('importGameName');
+  const statusEl = document.getElementById('importGameStatus');
+  const btn = document.getElementById('importGameSubmitBtn');
+  const file = fInp && fInp.files && fInp.files[0];
+  if (!file) {
+    alert('Please select a game file (.AppImage, .exe, or .zip) first.');
+    return;
+  }
+
+  if (statusEl) {
+    statusEl.textContent = 'Importing into sandboxed library & extracting metadata...';
+    statusEl.style.color = 'var(--accent)';
+    statusEl.style.display = 'block';
+  }
+  if (btn) btn.disabled = true;
+
+  try {
+    const payload = {
+      name: nInp ? nInp.value.trim() : '',
+      fileName: file.name,
+      thumbBase64: _importThumbBase64 || null
+    };
+
+    if (file.path) {
+      payload.filePath = file.path;
+    } else {
+      payload.fileDataBase64 = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+    }
+
+    const port = _getAutoHostPort();
+    const res = await fetch(`http://localhost:${port}/api/autohost/import-game`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json();
+    if (!d || !d.ok || !d.game) {
+      throw new Error((d && d.error) || 'Import failed');
+    }
+
+    await loadAutoHostGames(true);
+    selectAutoGame(d.game);
+    const drawer = document.getElementById('autoCustomDrawer');
+    if (drawer) drawer.style.display = 'flex';
+    closeImportGameModal();
+  } catch (e) {
+    if (statusEl) {
+      statusEl.textContent = 'Error: ' + (e.message || 'Import failed');
+      statusEl.style.color = '#ef4444';
+      statusEl.style.display = 'block';
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 if (document.readyState === 'loading') {

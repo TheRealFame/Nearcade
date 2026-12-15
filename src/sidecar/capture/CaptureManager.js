@@ -5,6 +5,7 @@
 'use strict';
 
 const { spawn, execSync, spawnSync } = require('child_process');
+const EventEmitter = require('events');
 const os = require('os');
 const http = require('http');
 const fs = require('fs');
@@ -13,9 +14,12 @@ const net = require('net');
 const { Socket } = require('dgram');
 const WiVRnIntegration = require('./wivrn-integration');
 
-class CaptureManager {
+class CaptureManager extends EventEmitter {
     constructor() {
+        super();
         this._activeMethod = null;
+        this._directWc = false;
+        this._lastWcConfig = null;
 
         // FFmpeg specific state
         this._ffmpegProc = null;
@@ -54,6 +58,9 @@ class CaptureManager {
 
         console.log(`[CaptureManager] Arming capture pipeline: ${method.toUpperCase()}`);
         this._activeMethod = method;
+        if (options && options.virtualDisplayId && !options.restoreKey) {
+            options = { ...options, restoreKey: `vd:${options.virtualDisplayId}` };
+        }
 
         switch (method) {
             case 'ffmpeg':
@@ -877,43 +884,278 @@ class CaptureManager {
         });
     }
 
-    async _startPortalBridge({ width = 960, height = 540, fps = 70, bitrate = 4000000 } = {}) {
+    async _startPortalBridge({ width = 960, height = 540, fps = 70, bitrate = 4000000, sourceId = null, sourceType = null, restoreKey = null, vncPort = null, vncPass = null, directWc = false, useVkms = false } = {}) {
         if (os.platform() !== 'linux') throw new Error('Portal capture only supports Linux.');
         await this._ensureFFmpegServer();
+        const resolvedType = sourceType || (sourceId && String(sourceId).startsWith('window:') ? 'window' : 'any');
+        const resolvedKey = restoreKey || (resolvedType === 'window' ? 'window' : 'default');
+        const useDirectWc = !!(directWc && (useVkms || vncPort));
+        this._directWc = useDirectWc;
+        this._lastWcConfig = null;
+        if (useDirectWc) {
+            if (useVkms) {
+                this._ffmpegEncoder = 'vkms:tiles-jpeg';
+                await this._attemptPortalBridge('software', { width, height, fps, bitrate, sourceType: resolvedType, restoreKey: resolvedKey, vncPort, vncPass, directWc: 'tiles', useVkms: true });
+                console.log(`[CaptureManager] VKMS Direct DRM Tiles bridge live (tiles-jpeg, ${width}x${height}@${fps})`);
+                return { ok: true, message: 'VKMS Direct DRM Tiles bridge running', port: this._ffmpegPort, encoder: 'vkms:tiles-jpeg', directWc: true };
+            }
+            const mode = process.env.NEARCADE_DIRECT_CODEC || 'tiles';
+            if (mode === 'h264') {
+                const chain = this._probeHwEncoders();
+                for (const enc of chain) {
+                    this._ffmpegEncoder = 'krfb:h264-' + enc;
+                    try {
+                        await this._attemptPortalBridge(enc, { width, height, fps, bitrate, sourceType: resolvedType, restoreKey: resolvedKey, vncPort, vncPass, directWc: 'h264' });
+                        console.log(`[CaptureManager] krfb Direct WebCodecs bridge live (h264:${enc}, ${width}x${height}@${fps}, ${Math.round(bitrate / 1000)}k)`);
+                        return { ok: true, message: 'krfb Direct WebCodecs bridge running', port: this._ffmpegPort, encoder: this._ffmpegEncoder, directWc: true };
+                    } catch (e) {
+                        console.warn(`[CaptureManager] krfb Direct h264:${enc} failed: ${e.message}`);
+                    }
+                }
+            }
+            if (mode === 'vp8') {
+                this._ffmpegEncoder = 'krfb:vp8-direct';
+                await this._attemptPortalBridge('software', { width, height, fps, bitrate, sourceType: resolvedType, restoreKey: resolvedKey, vncPort, vncPass, directWc: 'ivf' });
+                console.log(`[CaptureManager] krfb Direct WebCodecs bridge live (vp8, ${width}x${height}@${fps}, ${Math.round(bitrate / 1000)}k)`);
+                return { ok: true, message: 'krfb Direct WebCodecs bridge running', port: this._ffmpegPort, encoder: 'krfb:vp8-direct', directWc: true };
+            }
+            this._ffmpegEncoder = 'krfb:tiles-jpeg';
+            await this._attemptPortalBridge('software', { width, height, fps, bitrate, sourceType: resolvedType, restoreKey: resolvedKey, vncPort, vncPass, directWc: 'tiles' });
+            console.log(`[CaptureManager] krfb Direct Tiles bridge live (tiles-jpeg, ${width}x${height}@${fps})`);
+            return { ok: true, message: 'krfb Direct Tiles bridge running', port: this._ffmpegPort, encoder: 'krfb:tiles-jpeg', directWc: true };
+        }
         const chain = this._probeHwEncoders();
         let lastErr = null;
         for (const enc of chain) {
-            this._ffmpegEncoder = 'portal:' + enc;
+            this._ffmpegEncoder = (vncPort ? 'krfb:' : 'portal:') + enc;
             try {
-                await this._attemptPortalBridge(enc, { width, height, fps, bitrate });
-                console.log(`[CaptureManager] Portal bridge live (${enc}, ${width}x${height}@${fps}, ${Math.round(bitrate / 1000)}k)`);
-                return { ok: true, message: `Portal bridge running on ${enc}`, port: this._ffmpegPort, encoder: 'portal:' + enc };
+                await this._attemptPortalBridge(enc, { width, height, fps, bitrate, sourceType: resolvedType, restoreKey: resolvedKey, vncPort, vncPass, directWc: false });
+                console.log(`[CaptureManager] ${vncPort ? 'krfb VNC' : 'Portal'} bridge live (${enc}, ${width}x${height}@${fps}, ${Math.round(bitrate / 1000)}k, type=${resolvedType})`);
+                return { ok: true, message: `${vncPort ? 'krfb VNC' : 'Portal'} bridge running on ${enc}`, port: this._ffmpegPort, encoder: (vncPort ? 'krfb:' : 'portal:') + enc };
             } catch (e) {
                 lastErr = e;
-                console.warn(`[CaptureManager] Portal bridge ${enc} unusable: ${e.message}`);
+                console.warn(`[CaptureManager] ${vncPort ? 'krfb VNC' : 'Portal'} bridge ${enc} unusable: ${e.message}`);
             }
         }
         this._ffmpegEncoder = null;
         throw lastErr || new Error('[CaptureManager] No working portal encoder found');
     }
 
-    _attemptPortalBridge(enc, { width, height, fps, bitrate }) {
+    _pipeIvfToWebCodecs(proc, width, height, fps) {
+        if (!proc.stdout) return;
+        let buf = Buffer.alloc(0);
+        let headerStripped = false;
+        let configEmitted = false;
+        const frameDurUs = Math.round(1000000 / Math.max(15, fps || 60));
+        let frameIdx = 0;
+        proc.stdout.on('data', (chunk) => {
+            this._ffmpegBytes = (this._ffmpegBytes || 0) + chunk.length;
+            buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+            if (!headerStripped) {
+                if (buf.length < 32) return;
+                // 32-byte IVF file header (DKIF...)
+                const ivfW = buf.readUInt16LE(12) || width;
+                const ivfH = buf.readUInt16LE(14) || height;
+                buf = buf.subarray(32);
+                headerStripped = true;
+                if (!configEmitted) {
+                    configEmitted = true;
+                    const cfg = JSON.stringify({
+                        type: 'webcodecs-config',
+                        codec: 'vp8',
+                        codedWidth: ivfW,
+                        codedHeight: ivfH
+                    });
+                    this._lastWcConfig = cfg;
+                    this.emit('wc-config', cfg);
+                }
+            }
+            while (buf.length >= 12) {
+                const frameSize = buf.readUInt32LE(0);
+                if (buf.length < 12 + frameSize) break;
+                const payload = buf.subarray(12, 12 + frameSize);
+                buf = buf.subarray(12 + frameSize);
+                if (payload.length === 0) continue;
+                const isKey = (payload[0] & 0x01) === 0;
+                const tsUs = (frameIdx++) * frameDurUs;
+                const pkt = Buffer.allocUnsafe(9 + payload.length);
+                pkt[0] = isKey ? 1 : 0;
+                pkt.writeDoubleLE(tsUs, 1);
+                payload.copy(pkt, 9);
+                this.emit('wc-chunk', pkt);
+            }
+        });
+    }
+
+    requestDirectKeyframe() {
+        if (this._ffmpegProc && this._directWc) {
+            try { this._ffmpegProc.kill('SIGUSR1'); } catch (_) {}
+        }
+    }
+
+    _pipeTilesToWebCodecs(proc, width, height) {
+        if (!proc.stdout) return;
+        let buf = Buffer.alloc(0);
+        let configEmitted = false;
+        proc.stdout.on('data', (chunk) => {
+            this._ffmpegBytes = (this._ffmpegBytes || 0) + chunk.length;
+            buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+            if (!configEmitted) {
+                configEmitted = true;
+                const cfg = JSON.stringify({
+                    type: 'webcodecs-config',
+                    codec: 'tiles-jpeg',
+                    codedWidth: width,
+                    codedHeight: height
+                });
+                this._lastWcConfig = cfg;
+                this.emit('wc-config', cfg);
+            }
+            while (buf.length >= 4) {
+                const pktLen = buf.readUInt32BE(0);
+                if (pktLen === 0 || pktLen > 16 * 1024 * 1024) {
+                    buf = Buffer.alloc(0);
+                    break;
+                }
+                if (buf.length < 4 + pktLen) break;
+                const pkt = (buf.length === 4 + pktLen) ? buf.subarray(4) : Buffer.from(buf.subarray(4, 4 + pktLen));
+                buf = (buf.length === 4 + pktLen) ? Buffer.alloc(0) : buf.subarray(4 + pktLen);
+                this.emit('wc-chunk', pkt);
+            }
+        });
+    }
+
+    _pipeAnnexBToWebCodecs(proc, width, height, fps) {
+        if (!proc.stdout) return;
+        const START = Buffer.from([0x00, 0x00, 0x00, 0x01]);
+        const frameDurUs = Math.round(1000000 / Math.max(15, fps || 60));
+        let buf = Buffer.alloc(0);
+        let configEmitted = false;
+        let frameIdx = 0;
+        let flushTimer = null;
+
+        const emitConfig = () => {
+            if (configEmitted) return;
+            configEmitted = true;
+            const cfg = JSON.stringify({
+                type: 'webcodecs-config',
+                codec: 'avc1.42001f',
+                codedWidth: width,
+                codedHeight: height
+            });
+            this._lastWcConfig = cfg;
+            this.emit('wc-config', cfg);
+        };
+
+        const emitAu = (auBuf) => {
+            if (!auBuf || auBuf.length < 5) return;
+            let isKey = false;
+            let pos = 0;
+            while (pos < auBuf.length) {
+                const idx = auBuf.indexOf(START, pos);
+                if (idx === -1 || idx + 4 >= auBuf.length) break;
+                const nalType = auBuf[idx + 4] & 0x1f;
+                if (nalType === 5 || nalType === 7) { isKey = true; break; }
+                pos = idx + 4;
+            }
+            emitConfig();
+            const tsUs = (frameIdx++) * frameDurUs;
+            const pkt = Buffer.allocUnsafe(9 + auBuf.length);
+            pkt[0] = isKey ? 1 : 0;
+            pkt.writeDoubleLE(tsUs, 1);
+            auBuf.copy(pkt, 9);
+            this.emit('wc-chunk', pkt);
+        };
+
+        const drainBuffer = (forceFlushTail) => {
+            // Find all 4-byte start codes; group NALs into Access Units.
+            const starts = [];
+            let off = 0;
+            while (true) {
+                const idx = buf.indexOf(START, off);
+                if (idx === -1) break;
+                starts.push(idx);
+                off = idx + 4;
+            }
+            if (starts.length === 0) return;
+
+            let auStart = starts[0];
+            let hasSlice = false;
+            let consumed = starts[0];
+            for (let i = 0; i < starts.length; i++) {
+                const s = starts[i];
+                const nalType = (s + 4 < buf.length) ? (buf[s + 4] & 0x1f) : 0;
+                const isVcl = (nalType === 1 || nalType === 5);
+                const isBoundary = (nalType === 7 || nalType === 9 || nalType === 6 || isVcl);
+                if (hasSlice && isBoundary && s > auStart) {
+                    emitAu(buf.subarray(auStart, s));
+                    auStart = s;
+                    hasSlice = false;
+                    consumed = s;
+                }
+                if (isVcl) hasSlice = true;
+            }
+            if (forceFlushTail && hasSlice && buf.length > auStart) {
+                emitAu(buf.subarray(auStart));
+                buf = Buffer.alloc(0);
+                return;
+            }
+            if (consumed > 0) buf = buf.subarray(consumed);
+        };
+
+        proc.stdout.on('data', (chunk) => {
+            this._ffmpegBytes = (this._ffmpegBytes || 0) + chunk.length;
+            buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+            if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+            drainBuffer(false);
+            if (buf.length > 0) {
+                flushTimer = setTimeout(() => { flushTimer = null; drainBuffer(true); }, 1);
+            }
+        });
+        proc.stdout.on('end', () => {
+            if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+            drainBuffer(true);
+        });
+    }
+
+    _attemptPortalBridge(enc, { width, height, fps, bitrate, sourceType = 'any', restoreKey = 'default', vncPort = null, vncPass = null, directWc = false, useVkms = false }) {
         return new Promise((resolve, reject) => {
             const ff = this._resolveFFmpegBinary();
             let base = __dirname;
             if (base.includes('app.asar')) base = base.replace('app.asar', 'app.asar.unpacked');
-            const script = path.join(base, 'portal_bridge.py');
-            const args = ['-u', script,
-                '--width', String(width), '--height', String(height),
-                '--fps', String(fps), '--bitrate', String(bitrate),
-                '--encoder', enc, '--vaapi-device', this._detectVaapiDevice(),
-                '--ffmpeg-bin', ff];
-            if (process.env.NEARCADE_PORTAL_TEST === '1') args.push('--test');
-            console.log(`[CaptureManager] Portal bridge trying ${enc}: python3 ${args.join(' ')}`);
-            const proc = spawn('python3', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+            const script = useVkms ? path.join(base, 'drm_tiles_capture') : path.join(base, vncPort ? 'krfb_vnc_bridge.py' : 'portal_bridge.py');
+            const args = useVkms
+                ? ['--fps', '90', '--quality', '68']
+                : (vncPort
+                    ? ['-u', script,
+                        '--port', String(vncPort), '--password', String(vncPass || ''),
+                        '--width', String(width), '--height', String(height),
+                        '--fps', String(fps), '--bitrate', String(bitrate),
+                        '--encoder', enc, '--vaapi-device', this._detectVaapiDevice(),
+                        '--ffmpeg-bin', ff,
+                        '--format', directWc === 'tiles' ? 'tiles' : (directWc === 'h264' ? 'h264' : (directWc ? 'ivf' : 'mp4'))]
+                    : ['-u', script,
+                        '--width', String(width), '--height', String(height),
+                        '--fps', String(fps), '--bitrate', String(bitrate),
+                        '--encoder', enc, '--vaapi-device', this._detectVaapiDevice(),
+                        '--ffmpeg-bin', ff,
+                        '--source-type', String(sourceType),
+                        '--restore-key', String(restoreKey)]);
+            if (!useVkms && !vncPort && process.env.NEARCADE_PORTAL_TEST === '1') args.push('--test');
+            const spawnCmd = useVkms ? script : 'python3';
+            console.log(`[CaptureManager] ${useVkms ? 'VKMS DRM' : (vncPort ? 'krfb VNC' : 'Portal')} bridge trying ${enc}: ${spawnCmd} ${args.join(' ')}`);
+            const proc = spawn(spawnCmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
             this._ffmpegProc = proc;
-            if (proc.stdout) this._armNullDrain(proc);
-            this._pipeRelay(proc);
+            if (directWc === 'tiles') {
+                this._pipeTilesToWebCodecs(proc, width, height);
+            } else if (directWc === 'h264') {
+                this._pipeAnnexBToWebCodecs(proc, width, height, fps);
+            } else if (directWc) {
+                this._pipeIvfToWebCodecs(proc, width, height, fps);
+            } else {
+                if (proc.stdout) this._armNullDrain(proc);
+                this._pipeRelay(proc);
+            }
             // Portal picking is interactive (system dialog, 60 s budget), so
             // the launch gate is generous; the stall gate stays tight.
             const LAUNCH_MS = 75000, STALL_MS = 10000;
@@ -940,7 +1182,7 @@ class CaptureManager {
                         clearInterval(wd);
                         settled = true; kill();
                         reject(new Error(`bridge exited code ${proc.exitCode}: ${errTail.split('\n').filter(Boolean).pop() || 'no output'}`));
-                    } else if (!firstFrameAt && readyReceived && bytesNow > LAUNCH_BYTES) {
+                    } else if (!firstFrameAt && readyReceived && bytesNow > (directWc === 'tiles' ? 0 : LAUNCH_BYTES)) {
                         // Byte gate: output flowing end-to-end (stats lines are
                         // \r-timed and unreliable as the sole signal).
                         firstFrameAt = now;
@@ -951,7 +1193,7 @@ class CaptureManager {
                         settled = true; kill();
                         reject(new Error(`no frames in ${LAUNCH_MS}ms (portal dialog unanswered?)`));
                     }
-                } else if (!stats.stalled && !stats.dead && now - lastProgressAt > STALL_MS) {
+                } else if (directWc !== 'tiles' && !stats.stalled && !stats.dead && now - lastProgressAt > STALL_MS) {
                     stats.stalled = true;
                     kill();
                     const n = (this._ffmpegBadEnc[enc] = (this._ffmpegBadEnc[enc] || 0) + 1);

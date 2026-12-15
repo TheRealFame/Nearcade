@@ -1,3 +1,68 @@
+(function installAndroidWsFallback() {
+    if (typeof window === 'undefined' || window.createNearcadeWebSocket) return;
+    const registry = new Map();
+    let nextId = 1;
+    window.__androidWsDispatch = function (id, evt, arg1, arg2) {
+        const sock = registry.get(id);
+        if (!sock) return;
+        if (evt === 'open') {
+            sock.readyState = 1;
+            if (typeof sock.onopen === 'function') sock.onopen({});
+        } else if (evt === 'message') {
+            let payload = arg1;
+            if (arg2) {
+                const bin = atob(arg1);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                payload = bytes.buffer;
+            }
+            if (typeof sock.onmessage === 'function') sock.onmessage({ data: payload });
+        } else if (evt === 'close') {
+            sock.readyState = 3;
+            registry.delete(id);
+            if (typeof sock.onclose === 'function') sock.onclose({ code: arg1 || 1000, reason: arg2 || '' });
+        } else if (evt === 'error') {
+            if (typeof sock.onerror === 'function') sock.onerror({ message: arg1 || 'WS_ERROR' });
+        }
+    };
+    window.createNearcadeWebSocket = function (url) {
+        try {
+            return new WebSocket(url);
+        } catch (e) {
+            if (!window.AndroidWS || typeof window.AndroidWS.connect !== 'function') throw e;
+            const id = nextId++;
+            const sock = {
+                url,
+                _isAndroidWS: true,
+                readyState: 0,
+                binaryType: 'arraybuffer',
+                onopen: null,
+                onmessage: null,
+                onclose: null,
+                onerror: null,
+                send(data) {
+                    if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+                        const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+                        let bin = '';
+                        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+                        window.AndroidWS.sendBinary(id, btoa(bin));
+                    } else {
+                        window.AndroidWS.send(id, String(data));
+                    }
+                },
+                close(code, reason) {
+                    sock.readyState = 3;
+                    registry.delete(id);
+                    window.AndroidWS.close(id, code || 1000, reason || '');
+                }
+            };
+            registry.set(id, sock);
+            window.AndroidWS.connect(id, url);
+            return sock;
+        }
+    };
+})();
+
 class Signaling {
     constructor() {
         this.ws = null;
@@ -65,7 +130,9 @@ class Signaling {
         this._emit('connecting');
 
         try {
-            this.ws = new WebSocket(url);
+            this.ws = (typeof window !== 'undefined' && typeof window.createNearcadeWebSocket === 'function')
+                ? window.createNearcadeWebSocket(url)
+                : new WebSocket(url);
         } catch (e) {
             this._log(`WebSocket constructor failed: ${e.message}`, 'err');
             this._emit('error', { code: 'CONSTRUCTOR', message: e.message });

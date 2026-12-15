@@ -814,7 +814,7 @@ user-select: text;
     inset: 0;
     background: rgba(0,0,0,0.6);
     backdrop-filter: blur(6px);
-    z-index: 900;
+    z-index: 2000;
     display: flex;
     align-items: center;
     justify-content: center;

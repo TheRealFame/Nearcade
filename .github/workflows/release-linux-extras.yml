@@ -1,0 +1,70 @@
+name: Linux Extra Packages (RPM & Pacman)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-rpm-pacman:
+    name: Build RPM & Pacman (Non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Save Commit Hash
+        run: echo "${{ github.sha }}" > commit.txt
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+          cache: npm
+
+      - name: Install RPM & Pacman Build Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm libarchive-tools fakeroot
+
+      - name: Install Dependencies
+        env:
+          JOBS: max
+        run: npm install
+
+      - name: Build RPM and Pacman packages
+        run: npx electron-builder --linux rpm pacman --publish never
+
+      - name: Upload Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nearcade-linux-extra-packages
+          path: |
+            dist/*.rpm
+            dist/*.pacman
+          if-no-files-found: warn
+
+      - name: Publish to rolling linux-packages release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          FILES=$(ls dist/*.rpm dist/*.pacman 2>/dev/null || true)
+          if [ -z "$FILES" ]; then
+            echo "No RPM or Pacman packages were produced; skipping upload."
+            exit 0
+          fi
+          if ! gh release view linux-packages >/dev/null 2>&1; then
+            gh release create linux-packages \
+              --prerelease \
+              --title "Linux Extra Packages (RPM & Pacman)" \
+              --notes "Rolling RPM and Pacman packages built by release-linux-extras.yml for nearcade-installer.sh." \
+              $FILES
+          else
+            gh release upload linux-packages $FILES --clobber
+          fi

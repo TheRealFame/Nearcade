@@ -237,6 +237,8 @@ Pusher.logToConsole = false;
 const arcadeUrl = window.NEARCADE_ARCADE_URL || 'https://nearcade.cutefame.net';
 let pusher = null;
 let arcadeChannel = null;
+let _arcadeChannelSubscribed = false;
+let _lastArcadePingPayload = null;
 if (!appSettings.tournamentMode) {
     pusher = new Pusher('a93f5405058cd9fc7967', {
         cluster: 'us2',
@@ -246,23 +248,34 @@ if (!appSettings.tournamentMode) {
 }
 
 // ── NEW: Catch the Ban 403 error and alert the Host ──
-arcadeChannel.bind('pusher:subscription_error', (status) => {
-    if (status === 403) {
-        log(I18N.t('Arcade Error: Your IP is banned from the network.'), 'err');
-
-        // Change the Arcade Live button to show the ban
-        const btnArcade = document.getElementById('btnArcade');
-        if (btnArcade) {
-            btnArcade.innerHTML = '<span style="color:var(--danger); font-weight:bold; font-size: 11px;">BANNED</span>';
+if (arcadeChannel) {
+    arcadeChannel.bind('pusher:subscription_succeeded', () => {
+        _arcadeChannelSubscribed = true;
+        console.log('[Pusher] Subscribed to private-arcade-global');
+        if (isArcade && _lastArcadePingPayload) {
+            try { arcadeChannel.trigger('client-session-ping', _lastArcadePingPayload); } catch (_) { }
         }
+    });
+    arcadeChannel.bind('pusher:subscription_error', (status) => {
+        _arcadeChannelSubscribed = false;
+        console.warn('[Pusher] subscription_error:', status);
+        if (status === 403) {
+            log(I18N.t('Arcade Error: Your IP is banned from the network.'), 'err');
 
-        // Stop the ping interval so it doesn't spam the banned endpoint
-        if (arcadePingInterval) {
-            clearInterval(arcadePingInterval);
-            arcadePingInterval = null;
+            // Change the Arcade Live button to show the ban
+            const btnArcade = document.getElementById('btnArcade');
+            if (btnArcade) {
+                btnArcade.innerHTML = '<span style="color:var(--danger); font-weight:bold; font-size: 11px;">BANNED</span>';
+            }
+
+            // Stop the ping interval so it doesn't spam the banned endpoint
+            if (arcadePingInterval) {
+                clearInterval(arcadePingInterval);
+                arcadePingInterval = null;
+            }
         }
-    }
-});
+    });
+}
 // ─────────────────────────────────────────────────────
 
 let arcadePingInterval = null;
@@ -1708,8 +1721,9 @@ function connectWS() {
                         }
 
                         // 3. Inject standard tracks (Audio always, Video only if not WebCodecs)
+                        const viewerSupportsWc = _viewerWcSupport[msg.viewerId] !== false;
                         currentStream.getTracks().forEach(track => {
-                            if (track.kind === 'video' && forceWc) {
+                            if (track.kind === 'video' && forceWc && viewerSupportsWc) {
                                 return;
                             }
                             if (!orpViewer.pc.getSenders().some(s => s.track === track)) {
@@ -1897,6 +1911,7 @@ function connectWS() {
             }
         }
         if (msg.type === 'play-system-sound') {
+            if (new URLSearchParams(window.location.search).get('companionHost') === '1') return;
             // Relative path from src/pages/host.html to assets/
             const soundFile = msg.action === 'join' ? '../../assets/joinsound.wav' : '../../assets/leavesound.wav';
             const audio = new Audio(soundFile);
@@ -2124,8 +2139,9 @@ async function sendOfferToViewer(viewerId, viewerPcState) {
         }
     }
 
+    const viewerSupportsWc = _viewerWcSupport[viewerId] !== false;
     targetStream.getTracks().forEach(track => {
-        if (track.kind === 'video' && (!wantsVideo || forceWc)) {
+        if (track.kind === 'video' && (!wantsVideo || (forceWc && viewerSupportsWc))) {
             if (!wantsVideo) console.log(`[WebRTC] Skipping video track attachment for ${viewerId} (modality excludes video)`);
             else console.log(`[WebRTC] Skipping video track attachment for ${viewerId} because WebCodecs is active.`);
             return;
@@ -2465,6 +2481,13 @@ function closeSourceModal() {
     document.getElementById('sourceModal').classList.add('gone');
     selectedSourceId = null;
     selectedSourceName = null;
+    // If a capture stream is already live, keep the active Stop/Switch button states intact.
+    if (streamActive || currentStream) {
+        _elDisabled('btnStart', true);
+        _elDisabled('btnSwitch', false);
+        _elDisabled('btnStop', false);
+        return;
+    }
     // FREEZE FIX: Re-enable the Start button whenever the user dismisses without
     // confirming. Without this, the button stays disabled after cancellation because
     // startCapture() was never called (or is still awaiting getUserMedia).
@@ -2519,7 +2542,11 @@ function hydrateSelectsFromStorage() {
                 if (currentStream) await hotSwapCapture();
             }
         },
-        { key: 'ns_fps', id: 'fpsSelect', onChange: async () => { if (currentStream) await hotSwapCapture(); } },
+        { key: 'ns_fps', id: 'fpsSelect', onChange: async (v) => {
+            const fpsNum = parseInt(v, 10) || 60;
+            fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetFps: fpsNum }) }).catch(() => { });
+            if (currentStream) await hotSwapCapture();
+        } },
     ];
     selectDefs.forEach(({ key, id, onChange }) => {
         const el = document.getElementById(id);
@@ -3047,7 +3074,8 @@ async function startCapture() {
 
             // On Steam Deck / Handheld under Gamescope, X11 root window is black.
             // Force sidecar capture via ffmpeg-portal (Gamescope PipeWire source).
-            if (isDeckOrHandheld) {
+            const isCompHost = new URLSearchParams(window.location.search).get('companionHost') === '1';
+            if (isDeckOrHandheld || (isCompHost && isLinux)) {
                 _method = 'ffmpeg-portal';
                 _selPipe = 'ffmpeg-portal';
             }
@@ -3071,13 +3099,30 @@ async function startCapture() {
                 if (_method === 'sidecapture') {
                     _ffOpts.sourceId = selectedSourceId;
                 }
+                const _compVdId = new URLSearchParams(window.location.search).get('virtualDisplayId');
+                if (_compVdId) {
+                    _ffOpts.virtualDisplayId = _compVdId;
+                    _ffOpts.sourceType = 'monitor';
+                }
 
                 log(`Arming ${_selPipe} backend...`, 'warn');
                 const _armRes = await withTimeout(fetch('/api/capture/start', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ method: _method, options: _ffOpts })
                 }).then(r => r.json()), 25000, 'FFmpeg backend arming timed out');
-                if (_armRes && _armRes.ok) log(`FFmpeg backend live (${_armRes.encoder || _selPipe})`, 'ok');
+                if (_armRes && _armRes.ok) {
+                    log(`FFmpeg backend live (${_armRes.encoder || _selPipe})`, 'ok');
+                    if (_armRes.directWc) {
+                        log('[CompanionHost] Direct VP8 WebCodecs bridge active (zero-reencode)', 'ok');
+                        if (ws && ws.readyState === 1) {
+                            ws.send(JSON.stringify({ type: 'host-stream-ready', title: selectedSourceName || 'Virtual Display' }));
+                        }
+                        _elDisabled('btnStart', true);
+                        _elDisabled('btnStop', false);
+                        _elDisabled('btnSwitch', false);
+                        return;
+                    }
+                }
                 else { log('FFmpeg backend refused (' + ((_armRes && _armRes.reason) || 'unknown') + ') — falling back to browser capture', 'err'); }
             }
         } catch (e) {
@@ -3217,8 +3262,16 @@ async function startCapture() {
         // Captures entire desktop silently to avoid xdg-desktop-portal which hides audio checkbox.
         if (!screenStream && isLinux && !selectedSourceId && !window._portalAttemptFailed) {
             try {
+                let desktopId = null;
+                if (window.electronAPI && window.electronAPI.getWindowSources) {
+                    const srcs = await window.electronAPI.getWindowSources({ types: ['screen'] });
+                    const primary = Array.isArray(srcs) ? (srcs.find(s => s.isScreen || (s.id && s.id.startsWith('screen:'))) || srcs[0]) : null;
+                    if (primary && primary.id) desktopId = primary.id;
+                }
+                const mandatory = { chromeMediaSource: 'desktop', maxFrameRate: fpsVal };
+                if (desktopId) mandatory.chromeMediaSourceId = desktopId;
                 screenStream = await navigator.mediaDevices.getUserMedia({
-                    video: { mandatory: { chromeMediaSource: 'desktop', maxFrameRate: fpsVal } },
+                    video: { mandatory },
                     audio: false
                 });
             } catch (e) {
@@ -3274,15 +3327,19 @@ async function startCapture() {
                             video: videoConstraint
                         });
                     } catch (eAudio) {
-                        // If WASAPI loopback audio fails or has no active endpoint, fall back to video-only
-                        if (wantsAudio) {
-                            console.warn('[host] Capture with loopback audio failed (' + eAudio.message + '), retrying without audio...');
+                        // If WASAPI loopback audio fails or WGC/DXGI fails, retry video-only then legacy GDI desktop capturer
+                        try {
+                            if (wantsAudio) console.warn('[host] Capture with loopback audio failed (' + eAudio.message + '), retrying without audio...');
                             vidStream = await navigator.mediaDevices.getDisplayMedia({
                                 audio: false,
                                 video: videoConstraint
                             });
-                        } else {
-                            throw eAudio;
+                        } catch (eNoAud) {
+                            console.warn('[host] getDisplayMedia failed for ' + selectedSourceId + ' (' + eNoAud.message + '), trying legacy desktop capturer...');
+                            vidStream = await navigator.mediaDevices.getUserMedia({
+                                audio: false,
+                                video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: selectedSourceId } }
+                            });
                         }
                     }
                 } else {
@@ -3350,10 +3407,17 @@ async function startCapture() {
                             log('Ultimate native picker fallback failed, attempting legacy Windows capture...', 'warn');
                             try {
                                 await window.electronAPI.setSelectedSource('screen:0:0', 'Screen 1');
-                                screenStream = await navigator.mediaDevices.getDisplayMedia({
-                                    audio: false,
-                                    video: {}
-                                });
+                                try {
+                                    screenStream = await navigator.mediaDevices.getDisplayMedia({
+                                        audio: false,
+                                        video: {}
+                                    });
+                                } catch (_) {
+                                    screenStream = await navigator.mediaDevices.getUserMedia({
+                                        audio: false,
+                                        video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: 'screen:0:0' } }
+                                    });
+                                }
                             } catch (e3) {
                                 console.error('[host] Capture failed [Windows Desktop Media API]:', e3);
                                 log('Capture failed [Windows/Mac Desktop API]: ' + e3.message, 'err');
@@ -3373,12 +3437,41 @@ async function startCapture() {
                     log('Native picker failed, attempting legacy Windows capture...', 'warn');
                     try {
                         await window.electronAPI.setSelectedSource('screen:0:0', 'Screen 1');
-                        screenStream = await navigator.mediaDevices.getDisplayMedia({
-                            video: {},
-                            audio: false
-                        });
+                        try {
+                            screenStream = await navigator.mediaDevices.getDisplayMedia({
+                                video: {},
+                                audio: false
+                            });
+                        } catch (_) {
+                            screenStream = await navigator.mediaDevices.getUserMedia({
+                                audio: false,
+                                video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: 'screen:0:0' } }
+                            });
+                        }
                     } catch (e3) {
                         console.error('[host] Native picker fallback failed:', e3);
+                    }
+                } else if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') {
+                    log('Native picker failed (' + e.message + '), retrying video-only...', 'warn');
+                    try {
+                        screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+                    } catch (e2) {
+                        if (window.electronAPI && window.electronAPI.getWindowSources) {
+                            try {
+                                const srcs = await window.electronAPI.getWindowSources({ types: ['screen', 'window'] });
+                                const primary = Array.isArray(srcs) ? (srcs.find(s => s.isScreen || (s.id && s.id.startsWith('screen:'))) || srcs[0]) : null;
+                                if (primary && primary.id) {
+                                    screenStream = await navigator.mediaDevices.getUserMedia({
+                                        audio: false,
+                                        video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: primary.id } }
+                                    });
+                                }
+                            } catch (e3) {
+                                log('Capture fallback failed: ' + (e3.message || e2.message), 'err');
+                            }
+                        } else {
+                            log('Capture failed: ' + e2.message, 'err');
+                        }
                     }
                 }
             }
@@ -3395,6 +3488,7 @@ async function startCapture() {
             } else {
                 log('Capture failed: No stream returned. Try without system audio.', 'err');
                 if (typeof setCapDot === 'function') setCapDot('err');
+                if (isWindows) reportWindowsCaptureFailureDiagnostic();
             }
             const badge = document.getElementById('capStatus');
             if (badge && typeof launchGameData !== 'undefined' && launchGameData) {
@@ -3437,6 +3531,27 @@ async function startCapture() {
 
         let aTrack = screenStream.getAudioTracks()[0] || null;
 
+        const findLoopbackDevice = async () => {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const audioInputs = devices.filter(d => d.kind === 'audioinput');
+            const match = audioInputs.find(d =>
+                d.label.includes('NearcadeVirtualCapture') ||
+                d.label.includes('NearcadeVirtual') ||
+                d.label.includes('NearcadeAppMic') ||
+                d.label.includes('NearcadeVirtualMic') ||
+                d.label.includes('NearcadeMic_') ||
+                d.label.includes('NearcadeAppAudio') ||
+                d.label.includes('NearsecVirtualCapture') ||
+                d.label.includes('NearsecVirtual') ||
+                d.label.includes('Nearsec_App_Mic') ||
+                d.label.includes('Nearsec_Virtual_Mic') ||
+                d.label.includes('NearsecAppMic') ||
+                d.label.includes('Nearsec_App_Audio') ||
+                d.label.includes('NearsecAppAudio')
+            );
+            return { match, audioInputs };
+        };
+
         if (isLinux) {
             try {
                 try {
@@ -3444,24 +3559,12 @@ async function startCapture() {
                     _forceKillStream(unlockStream);
                 } catch (e) { log(I18N.t('Audio permission missing, loopback labels hidden'), 'warn'); }
 
-                const devices = await navigator.mediaDevices.enumerateDevices();
-                const audioInputs = devices.filter(d => d.kind === 'audioinput');
-
-                const loopbackDevice = audioInputs.find(d =>
-                    d.label.includes('NearcadeVirtualCapture') ||
-                    d.label.includes('NearcadeVirtual') ||
-                    d.label.includes('NearcadeAppMic') ||
-                    d.label.includes('NearcadeVirtualMic') ||
-                    d.label.includes('NearcadeMic_') ||
-                    d.label.includes('NearcadeAppAudio') ||
-                    d.label.includes('NearsecVirtualCapture') ||
-                    d.label.includes('NearsecVirtual') ||
-                    d.label.includes('Nearsec_App_Mic') ||
-                    d.label.includes('Nearsec_Virtual_Mic') ||
-                    d.label.includes('NearsecAppMic') ||
-                    d.label.includes('Nearsec_App_Audio') ||
-                    d.label.includes('NearsecAppAudio')
-                );
+                let { match: loopbackDevice, audioInputs } = await findLoopbackDevice();
+                for (let retry = 0; !loopbackDevice && retry < 4; retry++) {
+                    await new Promise(r => setTimeout(r, 1500));
+                    if (!currentStream) break;
+                    ({ match: loopbackDevice, audioInputs } = await findLoopbackDevice());
+                }
 
                 if (loopbackDevice) {
                     const audioStream = await navigator.mediaDevices.getUserMedia({
@@ -3486,7 +3589,7 @@ async function startCapture() {
             }
         }
 
-        const disableFallback = false;
+        const disableFallback = localStorage.getItem('ns_disable_python_audio') === 'true';
 
         if (aTrack) {
             combined.addTrack(aTrack);
@@ -3495,11 +3598,30 @@ async function startCapture() {
             if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'stop-audio-fallback' }));
         } else {
             if (!disableFallback) {
-                log(I18N.t('Browser audio capture failed. Engaging Python fallback in 3s...'), 'warn');
-                setTimeout(() => {
+                log(I18N.t('Browser audio capture unavailable. Re-checking before Python fallback (12s)...'), 'warn');
+                setTimeout(async () => {
+                    if (!currentStream) return;
+                    if (combined.getAudioTracks().some(t => t.readyState === 'live')) return;
+                    if (isLinux) {
+                        try {
+                            const { match } = await findLoopbackDevice();
+                            if (match) {
+                                const audioStream = await navigator.mediaDevices.getUserMedia({
+                                    audio: { deviceId: { exact: match.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 }
+                                });
+                                const lateTrack = audioStream.getAudioTracks()[0];
+                                if (lateTrack) {
+                                    combined.addTrack(lateTrack);
+                                    if (typeof attachDesktopGain === 'function') attachDesktopGain(combined);
+                                    log(I18N.t('System audio captured on retry:') + ' ' + (lateTrack.label || 'default'), 'ok');
+                                    return;
+                                }
+                            }
+                        } catch (_) { }
+                    }
                     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'start-audio-fallback' }));
                     log(I18N.t('Python OS-level audio fallback activated.'), 'ok');
-                }, 3000);
+                }, 12000);
             } else {
                 log(I18N.t('Browser capture failed. (Python Fallback disabled)'), 'err');
             }
@@ -3682,6 +3804,7 @@ async function startCapture() {
         } else {
             log(`Capture failed [${sysName}]: ${err.message}`, 'err');
             setCapDot('err');
+            if (isWindows) reportWindowsCaptureFailureDiagnostic();
         }
 
         streamActive = false;
@@ -3692,6 +3815,36 @@ async function startCapture() {
         _elDisabled('btnStop', true);
         updatePlaygroundToolbarState(false);
     }
+}
+
+/**
+ * Surfaces actionable GPU/driver diagnostics when Windows desktop capture fails,
+ * particularly when all adapters report Active: false in System Doctor.
+ */
+async function reportWindowsCaptureFailureDiagnostic() {
+    try {
+        const res = await fetch('/api/system-doctor');
+        if (!res.ok) return;
+        const data = await res.json();
+        const checks = Array.isArray(data.checks) ? data.checks : [];
+        const gpuCheck = checks.find(c => c && c.id === 'win_gpu_adapter');
+        const devices = gpuCheck && gpuCheck.details && Array.isArray(gpuCheck.details.devices)
+            ? gpuCheck.details.devices
+            : [];
+        const allInactive = devices.length > 0 && devices.every(d => !d.active);
+
+        if ((gpuCheck && gpuCheck.status === 'fail') || allInactive) {
+            const msg = 'Windows GPU driver issue detected (all GPUs report Active: false). Update or reinstall your GPU drivers, or check Windows Graphics Settings — capture cannot start without an active display adapter.';
+            log(msg, 'err');
+            if (typeof sysChat === 'function') sysChat(msg);
+            const badge = document.getElementById('capStatus');
+            if (badge) badge.textContent = 'GPU driver issue (Active: false) — check drivers';
+            return;
+        }
+    } catch (_) {
+        // Ignore diagnostic fetch errors during capture failure handling.
+    }
+    log('Windows capture is experimental (community-supported). If window and screen capture both fail, check your GPU drivers or Windows Graphics Settings for Nearcade.', 'warn');
 }
 
 // ── Windows-safe aggressive stream teardown ───────────────────────────────────
@@ -4139,12 +4292,12 @@ async function startSidecarCapture(methodName, sourceId, sourceName, knownPort) 
                             const bStart = video.buffered.start(0);
                             const bEnd = video.buffered.end(video.buffered.length - 1);
                             const drift = bEnd - video.currentTime;
-                            if (video.currentTime < bStart || drift > 0.12) {
-                                video.currentTime = Math.max(bStart, bEnd - 0.03);
+                            if (video.currentTime < bStart || drift > 0.025) {
+                                video.currentTime = Math.max(bStart, bEnd - 0.004);
                                 video.playbackRate = 1.0;
-                            } else if (drift > 0.05) {
-                                video.playbackRate = 1.06;
-                            } else if (drift < 0.03) {
+                            } else if (drift > 0.015) {
+                                video.playbackRate = 1.08;
+                            } else if (drift < 0.008) {
                                 video.playbackRate = 1.0;
                             }
                             if (video.paused) {
@@ -4331,6 +4484,7 @@ async function startWebCodecsNetworkPipeline(videoTrack) {
     // (Auto-restart budget is NOT reset here — only success resets it, so a
     // wedged box can't restart-loop forever. Manual Start resets via stopCapture.)
     window._wcPipeStats = { n: 0, lagSum: 0, lagMax: 0, dQ: 0, t0: 0, framesRead: 0 };
+    window._wcEncodeStartTimes = new Map();
     window._wcOutstanding = 0;
     window._wcStarvedWindows = 0;
     window._wcZeroOutWindows = 0;
@@ -4361,7 +4515,9 @@ async function startWebCodecsNetworkPipeline(videoTrack) {
             const st = window._wcPipeStats || (window._wcPipeStats = { n: 0, lagSum: 0, lagMax: 0, dQ: 0, t0: nowMs, framesRead: 0 });
             if (!st.t0) st.t0 = nowMs;
             if (chunk) {
-                const lagMs = nowMs - chunk.timestamp / 1000;
+                const startMs = window._wcEncodeStartTimes ? window._wcEncodeStartTimes.get(chunk.timestamp) : undefined;
+                if (startMs !== undefined && window._wcEncodeStartTimes) window._wcEncodeStartTimes.delete(chunk.timestamp);
+                const lagMs = startMs !== undefined ? (nowMs - startMs) : (nowMs - chunk.timestamp / 1000);
                 st.n++; // ALWAYS increment when a chunk is emitted
                 if (lagMs >= 0 && lagMs < 10000) {
                     st.lagSum += lagMs;
@@ -4412,7 +4568,8 @@ async function startWebCodecsNetworkPipeline(videoTrack) {
                 // silences the timers, and tells the user the one action that
                 // fixes it. No auto re-prompt — portals need a user gesture.
                 window._wcStarvedWindows = (window._wcStarvedWindows || 0) + 1;
-                if (window._wcStarvedWindows >= 4) {
+                const isCompanionLive = new URLSearchParams(window.location.search).get('companionHost') === '1' && videoTrack && videoTrack.readyState === 'live' && !videoTrack.muted;
+                if (window._wcStarvedWindows >= 4 && !isCompanionLive) {
                     window._wcStarvedWindows = 0;
                     console.error('[WebCodecs] Capture track dead for ~20s — stopping pipeline. Click Start to re-pick the source.');
                     if (typeof sysChat === 'function') sysChat('Capture track died — click Start to re-pick the source');
@@ -4534,7 +4691,8 @@ async function startWebCodecsNetworkPipeline(videoTrack) {
 
     // Derive codec string from the host's UI selection so AV1/VP9/H264 are honored.
     // WebCodecs codec strings differ from WebRTC mimeTypes — map them explicitly.
-    let _wcCodecSel = (document.getElementById('codecSelect')?.value || 'VP8').toUpperCase();
+    const _isCompHost = new URLSearchParams(window.location.search).get('companionHost') === '1';
+    let _wcCodecSel = _isCompHost ? 'VP8' : (document.getElementById('codecSelect')?.value || 'VP8').toUpperCase();
 
     const _wcCodecMap = { 'AV1': 'av01.0.04M.08', 'VP9': 'vp09.00.10.08', 'VP8': 'vp8', 'H264': 'avc1.4d002a', 'H265': 'hvc1.1.6.L93.B0' };
     const _wcCodecStr = _wcCodecMap[_wcCodecSel] || 'vp8';
@@ -4553,13 +4711,15 @@ async function startWebCodecsNetworkPipeline(videoTrack) {
     const _userTargetFps = parseInt(cfg.quality_fps || (function () { try { return localStorage.getItem('ns_quality_fps'); } catch (_) { return null; } })() || '0', 10)
         || Math.round(settings.frameRate || 60);
 
+    const resolvedCodec = (encWidth * encHeight > 2228224 && _wcCodecStr === 'avc1.4d002a') ? 'avc1.4d0032' : _wcCodecStr;
+    const baseBitrate = sliderBitrate > 0 ? sliderBitrate : dynamicBitrate;
     const wcConfig = {
-        codec: _wcCodecStr,
+        codec: resolvedCodec,
         width: encWidth,
         height: encHeight,
-        bitrate: sliderBitrate > 0 ? sliderBitrate : dynamicBitrate,
-        framerate: _userTargetFps,
-        hardwareAcceleration: 'no-preference',
+        bitrate: _isCompHost ? Math.max(12000000, baseBitrate) : baseBitrate,
+        framerate: _isCompHost && resolvedCodec === 'vp8' ? Math.min(_userTargetFps, 60) : _userTargetFps,
+        hardwareAcceleration: 'prefer-hardware',
         latencyMode: 'realtime'
     };
 
@@ -4568,6 +4728,10 @@ async function startWebCodecsNetworkPipeline(videoTrack) {
     // and wedges the VP8 software encoder (which falsely claims to support it).
 
     let supported = await VideoEncoder.isConfigSupported(wcConfig);
+    if (!supported.supported) {
+        wcConfig.hardwareAcceleration = 'no-preference';
+        supported = await VideoEncoder.isConfigSupported(wcConfig);
+    }
     if (!supported.supported) {
         console.warn(`[WebCodecs] Primary config not supported. Hardware might not support this profile.`);
     }
@@ -4647,14 +4811,18 @@ async function startWebCodecsNetworkPipeline(videoTrack) {
                 // Direct encode of the source frame (used by hardware and software)
                 let frameToEncode = frame;
 
-                // 3.0.1 backpressure: two queued frames max
-                if (encoder.encodeQueueSize > 2) {
+                // Low-latency backpressure: one queued frame max (and cap in-flight outstanding for companion host)
+                if (encoder.encodeQueueSize > 1 || (_isCompHost && (window._wcOutstanding || 0) >= 2)) {
                     _bumpDrop('dQ');
                     frameToEncode.close();
                 } else {
                     const keyFrame = _wcForceKeyframe;
                     if (keyFrame) _wcForceKeyframe = false;
                     try {
+                        if (window._wcEncodeStartTimes) {
+                            if (window._wcEncodeStartTimes.size > 120) window._wcEncodeStartTimes.clear();
+                            window._wcEncodeStartTimes.set(frameToEncode.timestamp, performance.now());
+                        }
                         encoder.encode(frameToEncode, { keyFrame });
                         // Our own in-flight count: if this grows while output
                         // stays zero, the encoder is wedged no matter what
@@ -7125,15 +7293,23 @@ const getHostOS = () => {
 async function _doArcadeRegister() {
     let info;
     try {
-        const r = await fetch('/api/info');
-        info = await r.json();
+        const isAutoBoot = new URLSearchParams(window.location.search).get('auto') === '1';
+        for (let attempt = 0; attempt < (isAutoBoot ? 50 : 1); attempt++) {
+            const r = await fetch('/api/info');
+            info = await r.json();
+            if (!info.tunnelStarting && info.tunnelUrl) break;
+            if (!isAutoBoot) break;
+            await new Promise(res => setTimeout(res, 500));
+        }
     } catch (_) {
         showArcadeFailure(I18N.t('Could not read server info. Please ensure the Nearcade server is running.'));
         return;
     }
 
     if (!info || !info.tunnelUrl) {
-        showArcadeFailure(I18N.t('No tunnel active. Start a tunnel first (Cloudflare, zrok, etc.) before launching an Arcade session.'));
+        const msg = I18N.t('No tunnel active. Start a tunnel first (Cloudflare, zrok, etc.) before launching an Arcade session.');
+        fetch('/api/arcade/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: msg, listed: false }) }).catch(() => { });
+        showArcadeFailure(msg);
         return;
     }
 
@@ -7226,15 +7402,23 @@ async function _doArcadeRegister() {
                 } else if (pingRes.status === 429) {
                     errMsg = errMsg || 'Too many registration requests. Please wait 10 seconds before retrying.';
                 }
-                showArcadeFailure(errMsg || `Arcade server rejected session (HTTP ${pingRes.status}: ${pingRes.statusText})`);
+                const finalErr = errMsg || `Arcade server rejected session (HTTP ${pingRes.status}: ${pingRes.statusText})`;
+                fetch('/api/arcade/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: finalErr, listed: false }) }).catch(() => { });
+                showArcadeFailure(finalErr);
                 return;
             }
+            fetch('/api/arcade/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: null, listed: true }) }).catch(() => { });
         } catch (netErr) {
-            showArcadeFailure('Network connection to Arcade server failed: ' + (netErr.message || netErr));
+            const netMsg = 'Network connection to Arcade server failed: ' + (netErr.message || netErr);
+            fetch('/api/arcade/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: netMsg, listed: false }) }).catch(() => { });
+            showArcadeFailure(netMsg);
             return;
         }
 
-        if (arcadeChannel) arcadeChannel.trigger('client-session-ping', pingPayload);
+        _lastArcadePingPayload = pingPayload;
+        if (arcadeChannel && _arcadeChannelSubscribed) {
+            try { arcadeChannel.trigger('client-session-ping', pingPayload); } catch (_) { }
+        }
     } else {
         console.log('[Tournament] Arcade pings disabled');
     }
@@ -7246,7 +7430,10 @@ async function _doArcadeRegister() {
     if (!appSettings.tournamentMode) {
         arcadePingInterval = setInterval(async () => {
             const data = getPingData();
-            if (arcadeChannel) arcadeChannel.trigger('client-session-ping', data);
+            _lastArcadePingPayload = data;
+            if (arcadeChannel && _arcadeChannelSubscribed) {
+                try { arcadeChannel.trigger('client-session-ping', data); } catch (_) { }
+            }
             try {
                 const res = await fetch((window.NEARCADE_ARCADE_URL || 'https://nearcade.cutefame.net') + '/api/arcade/ping', {
                     method: 'POST',
@@ -7329,6 +7516,7 @@ function closeAppSettings() {
 function applyAppSettingsUI() {
     const pairs = [
         ['tray', 'settingTrackTray', 'settingRowTray'],
+        ['startMinimized', 'settingTrackStartMinimized', 'settingRowStartMinimized'],
         ['alwaysOnTop', 'settingTrackAlwaysOnTop', 'settingRowAlwaysOnTop'],
         ['hidePreviewOnStart', 'settingTrackHidePreview', 'settingRowHidePreview'],
         ['tournamentMode', 'settingTrackTournamentMode', 'settingRowTournamentMode'],
@@ -7736,16 +7924,24 @@ if (urlParams.get('auto') === '1') {
             body: JSON.stringify({ tunnelProvider: autoTunnel, neverAsk: true })
         }).then(() => {
             fetch('/api/config').then(r => r.json()).then(cfg => {
-                let target = (cfg.autoHosts || []).find(h => h.name === autoTitle);
-                if (!target && cfg.autoHosts && cfg.autoHosts.length > 0) {
+                const normTitle = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+                let target = (cfg.autoHosts || []).find(h => h.name === autoTitle)
+                    || (cfg.autoHosts || []).find(h => normTitle(h.name) === normTitle(autoTitle));
+                if (!target && cfg.autoHosts && cfg.autoHosts.length > 0 && !autoTitle) {
                     target = cfg.autoHosts[0];
                     autoTitle = target.name;
                     console.log(`[Headless] Target title not found, defaulting to: ${target.name}`);
+                } else if (target) {
+                    autoTitle = target.name;
                 }
 
                 document.getElementById('arcadeGameTitle').value = autoTitle;
                 document.getElementById('arcadeMaxPlayers').value = target?.maxPlayers || "4";
                 document.getElementById('arcadeRequirePin').checked = false;
+                const fpsSel = document.getElementById('fpsSelect');
+                if (fpsSel && cfg.targetFps) {
+                    fpsSel.value = String(cfg.targetFps);
+                }
 
                 if (target && target.cmd) {
                     console.log(`[Headless] Launching game process: ${target.name || target.cmd}`);
@@ -7776,6 +7972,15 @@ if (urlParams.get('auto') === '1') {
             });
         });
     }, 1500);
+} else if (urlParams.get('companionHost') === '1') {
+    console.log('[CompanionHost] Starting local capture for paired companion (no tunnel / no Arcade)...');
+    setTimeout(async () => {
+        try {
+            if (typeof startCapture === 'function') await startCapture();
+        } catch (e) {
+            console.warn('[CompanionHost] Auto-capture failed:', e);
+        }
+    }, 600);
 }
 // ── GAMEPAD CALIBRATION SAVER ──
 window.addEventListener('message', (e) => {
@@ -7846,6 +8051,7 @@ let _discordStartTime = null;
 
 function _updateDiscordRPC() {
     if (appSettings.tournamentMode) return;
+    if (new URLSearchParams(window.location.search).get('companionHost') === '1') return;
     if (window._nsVerboseRpc) console.log('[DEBUG] _updateDiscordRPC called. streamActive:', typeof streamActive !== 'undefined' ? streamActive : 'undef', 'isArcade:', typeof isArcade !== 'undefined' ? isArcade : 'undef');
     if (!window.electronAPI || typeof window.electronAPI.discordSetActivity !== 'function') {
         if (window._nsVerboseRpc) console.log('[DEBUG] window.electronAPI.discordSetActivity is missing!');

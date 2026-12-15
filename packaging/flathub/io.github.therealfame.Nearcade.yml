@@ -1,0 +1,51 @@
+app-id: io.github.therealfame.Nearcade
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+base: org.electronjs.Electron2.BaseApp
+base-version: '24.08'
+command: nearcade
+separate-locales: false
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=all
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --filesystem=xdg-config/Nearcade:create
+
+modules:
+  - name: nearcade
+    buildsystem: simple
+    build-commands:
+      - chmod +x Nearcade-Linux.AppImage
+      - ./Nearcade-Linux.AppImage --appimage-extract
+      - mkdir -p /app/main
+      - cp -r squashfs-root/* /app/main/
+      - install -Dm755 nearcade.sh /app/bin/nearcade
+      - install -Dm644 io.github.therealfame.Nearcade.desktop /app/share/applications/io.github.therealfame.Nearcade.desktop
+      - install -Dm644 io.github.therealfame.Nearcade.metainfo.xml /app/share/metainfo/io.github.therealfame.Nearcade.metainfo.xml
+      - install -Dm644 squashfs-root/usr/share/icons/hicolor/512x512/apps/nearcade.png /app/share/icons/hicolor/512x512/apps/io.github.therealfame.Nearcade.png || install -Dm644 squashfs-root/NearcadeLogo.png /app/share/icons/hicolor/512x512/apps/io.github.therealfame.Nearcade.png || true
+    sources:
+      - type: file
+        url: https://github.com/TheRealFame/Nearcade/releases/download/v3.0.8/Nearcade-Linux.AppImage
+        sha256: REPLACE_WITH_RELEASE_SHA256
+        x-checker-data:
+          type: json
+          url: https://api.github.com/repos/TheRealFame/Nearcade/releases/latest
+          version-query: .tag_name | sub("^v"; "")
+          url-query: .assets[] | select(.name == "Nearcade-Linux.AppImage") | .browser_download_url
+          is-main-source: true
+      - type: script
+        dest-filename: nearcade.sh
+        commands:
+          - export TMPDIR="${XDG_RUNTIME_DIR:-/tmp}/app/${FLATPAK_ID}"
+          - exec zypak-wrapper /app/main/nearcade "$@"
+      - type: file
+        path: io.github.therealfame.Nearcade.desktop
+      - type: file
+        path: io.github.therealfame.Nearcade.metainfo.xml

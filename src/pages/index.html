@@ -337,7 +337,7 @@
         max-width: 100%;
         max-height: 100%;
         object-fit: var(--ns-video-fit, contain);
-        object-position: center bottom;
+        object-position: center center;
       }
 
       /* Controller deck occupying lower screen */
@@ -354,19 +354,24 @@
       }
 
       #touchUI .top-buttons {
+        box-sizing: border-box;
         top: 1.5vh;
-        padding: 0 4vw;
+        padding: 0 3vw;
+      }
+
+      #touchUI .trigger-group {
+        gap: 8px;
       }
 
       #touchUI .trigger {
-        width: min(24vw, 92px);
+        width: min(19vw, 76px);
         height: min(6.5vh, 44px);
         font-size: 13px;
         border-radius: 12px;
       }
 
       #touchUI .center-ui {
-        top: 1.5vh;
+        top: calc(1.5vh + min(6.5vh, 44px) + 10px);
         padding: 6px 14px;
         font-size: 11px;
       }
@@ -416,9 +421,10 @@
         height: min(38vw, 160px);
       }
 
-      /* In-stream sidebar fills nicely in portrait */
-      #nsBar {
-        width: min(88vw, 360px) !important;
+      /* In-stream sidebar docks cleanly on the right when open in portrait */
+      #nsBar.open {
+        width: 190px !important;
+        padding-left: 0 !important;
       }
     }
 
@@ -454,7 +460,7 @@
       max-width: 100%;
       max-height: 100%;
       object-fit: var(--ns-video-fit, contain);
-      object-position: center bottom;
+      object-position: center center;
     }
     html.portrait-mode body.touch-active #touchUI,
     html.portrait-mode body:has(#touchUI:not(.gone)) #touchUI {
@@ -468,17 +474,21 @@
       border-top: 1px solid rgba(255, 255, 255, 0.08);
     }
     html.portrait-mode #touchUI .top-buttons {
+      box-sizing: border-box;
       top: 1.5vh;
-      padding: 0 4vw;
+      padding: 0 3vw;
+    }
+    html.portrait-mode #touchUI .trigger-group {
+      gap: 8px;
     }
     html.portrait-mode #touchUI .trigger {
-      width: min(24vw, 92px);
+      width: min(19vw, 76px);
       height: min(6.5vh, 44px);
       font-size: 13px;
       border-radius: 12px;
     }
     html.portrait-mode #touchUI .center-ui {
-      top: 1.5vh;
+      top: calc(1.5vh + min(6.5vh, 44px) + 10px);
       padding: 6px 14px;
       font-size: 11px;
     }
@@ -505,8 +515,9 @@
       width: min(38vw, 160px);
       height: min(38vw, 160px);
     }
-    html.portrait-mode #nsBar {
-      width: min(88vw, 360px) !important;
+    html.portrait-mode #nsBar.open {
+      width: 190px !important;
+      padding-left: 0 !important;
     }
 
     /* ─── PIN SCREEN ────────────────────────────────────────────────────── */
@@ -727,7 +738,7 @@
       justify-content: center;
       gap: 16px;
       background: #000;
-      z-index: 100;
+      z-index: 280;
       transition: opacity 0.4s;
     }
 
@@ -1532,6 +1543,7 @@
       padding-left: 0;
       display: flex;
       align-items: center;
+      justify-content: flex-end;
       transition: width 0.35s cubic-bezier(0.1, 0.9, 0.2, 1), padding-left 0.35s cubic-bezier(0.1, 0.9, 0.2, 1);
       transition-delay: 0.6s;
       z-index: 300;
@@ -1647,6 +1659,10 @@
     }
 
     @media (max-width: 768px) {
+      #nsBar.open {
+        width: 190px;
+        padding-left: 0;
+      }
       #nsBarInner {
         width: 190px;
         padding: 8px;
@@ -2318,6 +2334,7 @@
       position: absolute;
       top: 3vh;
       width: 100%;
+      box-sizing: border-box;
       display: flex;
       justify-content: space-between;
       padding: 0 6vw;
@@ -2362,6 +2379,48 @@
       display: flex;
       align-items: center;
       gap: 8px;
+    }
+
+    @media (orientation: portrait) {
+      #touchUI .top-buttons {
+        box-sizing: border-box;
+        top: 1.5vh;
+        padding: 0 12px;
+      }
+      #touchUI .trigger-group {
+        gap: 8px;
+      }
+      #touchUI .trigger {
+        width: min(19vw, 76px);
+        height: min(6.5vh, 44px);
+        font-size: 13px;
+        border-radius: 12px;
+      }
+      #touchUI .center-ui {
+        top: calc(1.5vh + min(6.5vh, 44px) + 12px);
+        padding: 6px 14px;
+        font-size: 11px;
+      }
+    }
+
+    html.portrait-mode #touchUI .top-buttons {
+      box-sizing: border-box;
+      top: 1.5vh;
+      padding: 0 12px;
+    }
+    html.portrait-mode #touchUI .trigger-group {
+      gap: 8px;
+    }
+    html.portrait-mode #touchUI .trigger {
+      width: min(19vw, 76px);
+      height: min(6.5vh, 44px);
+      font-size: 13px;
+      border-radius: 12px;
+    }
+    html.portrait-mode #touchUI .center-ui {
+      top: calc(1.5vh + min(6.5vh, 44px) + 12px);
+      padding: 6px 14px;
+      font-size: 11px;
     }
 
     /* ─── CONTROLLER GUIDE MODAL ────────────────────────────────────────── */
@@ -3541,6 +3600,7 @@
       Tap to activate gamepad<br>
       <span style="font-size:9px;color:var(--muted2);">(Required once by browser)</span>
     </div>
+    <button id="overlayExitBtn" onclick="if(window.electronAPI){window.electronAPI.backToDashboard();}else if(window.AndroidClipboard&&typeof window.AndroidClipboard.backToDashboard==='function'){window.AndroidClipboard.backToDashboard();}else{window.location.href='/';}" style="margin-top:8px;padding:7px 18px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#f87171;font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;">Exit</button>
   </div>
 
   <!-- ════ IMMERSIVE / FULLSCREEN PROMPT ════ -->

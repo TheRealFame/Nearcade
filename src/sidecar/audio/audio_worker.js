@@ -83,13 +83,25 @@ async function initVirtualAudio() {
     return;
   }
 
+  if (IDLE) {
+    const existingSinks = await _pactlExec('pactl list short sinks');
+    const existingSources = await _pactlExec('pactl list short sources');
+    if (existingSinks.includes('NearcadeVirtual') && existingSources.includes('NearcadeVirtualCapture')) {
+      log('Idle/auto-host mode: reusing active NearcadeVirtual sink & capture.');
+      await _pactlExec('pactl set-sink-mute NearcadeVirtual 0');
+      await _pactlExec('pactl set-source-mute NearcadeVirtualCapture 0');
+      parentPort.postMessage({ type: 'ready', hwSink: null });
+      return;
+    }
+  }
+
   await cleanupStaleSinks();
 
   log('Initializing Legacy Virtual Cable & Loopback...');
 
-  // 1. Create Virtual Sink
+  // 1. Create Virtual Sink (locked to 48kHz to prevent resampling crackles)
   _vAudioModules.sink = await _pactlExec(
-    'pactl load-module module-null-sink sink_name=NearcadeVirtual sink_properties=device.description="NearcadeVirtual"'
+    'pactl load-module module-null-sink sink_name=NearcadeVirtual rate=48000 sink_properties=device.description="NearcadeVirtual"'
   );
 
   // 2. Create WebRTC Monitor Remap
@@ -113,19 +125,12 @@ async function initVirtualAudio() {
     if (fallback) hwSink = fallback.trim().split(/\s+/)[1];
   }
 
-  // 5. Establish the Loopback Mirror (Sends game audio from virtual cable BACK to your ears)
-  //
-  // IDLE / AUTO-HOST: skip it. Nobody is listening locally, and the mirror is the
-  // only path that pushes game audio onto your headphones/speakers. The stream
-  // itself captures NearcadeVirtualCapture (the remap above), which is untouched.
+  // Defer module-loopback until routeGameAudio() actually routes a stream so Nearcade startup
+  // does not attach a PipeWire loopback stream to the hardware headset and cause an audio pop.
   if (IDLE) {
     log('Idle/auto-host mode: local monitor loopback disabled — stream audio only.');
   } else if (hwSink) {
-    _vAudioModules.loopback = await _pactlExec(
-      `pactl load-module module-loopback source=NearcadeVirtual.monitor sink=${hwSink} latency_msec=30`
-    );
-    startLoopbackWatcher();
-    log(`Loopback mirror successfully attached to: ${hwSink}`);
+    log(`Hardware sink ready (loopback deferred until stream routes): ${hwSink}`);
   } else {
     err('Could not find hardware sink for loopback. You may not hear game audio.');
   }
@@ -146,6 +151,14 @@ async function destroyVirtualAudio() {
   stopRoutingDaemon();
   stopLoopbackWatcher();
 
+  // Mute and unload loopback FIRST so teardown never bursts buffered audio into headphones
+  await _pactlExec('pactl set-sink-mute NearcadeVirtual 1');
+  if (_vAudioModules.loopback) {
+    await _pactlExec(`pactl unload-module ${_vAudioModules.loopback}`);
+    _vAudioModules.loopback = null;
+  }
+  await new Promise(r => setTimeout(r, 40));
+
   // Move the apps back to the hardware sink before destroying the virtual cable
   const defaultSink = (await _pactlExec('pactl get-default-sink')).trim();
   const sinks = await _pactlExec('pactl list short sinks');
@@ -161,11 +174,7 @@ async function destroyVirtualAudio() {
     }
   }
 
-  // ── THE SCREECH FIX ──
-  await _pactlExec('pactl set-sink-mute NearcadeVirtual 1');
-  await new Promise(r => setTimeout(r, 60));
-
-  for (const key of ['loopback', 'remap', 'sink']) {
+  for (const key of ['remap', 'sink']) {
     if (_vAudioModules[key]) {
       await _pactlExec(`pactl unload-module ${_vAudioModules[key]}`);
     }
@@ -193,7 +202,7 @@ function startLoopbackWatcher() {
       if (_vAudioModules.loopback) {
         await _pactlExec(`pactl unload-module ${_vAudioModules.loopback}`);
       }
-      _vAudioModules.loopback = await _pactlExec(`pactl load-module module-loopback source=NearcadeVirtual.monitor sink=${current} latency_msec=30`);
+      _vAudioModules.loopback = await _pactlExec(`pactl load-module module-loopback source=NearcadeVirtual.monitor sink=${current} latency_msec=60 adjust_time=1`);
       parentPort.postMessage({ type: 'module-ids', ids: { loopback: _vAudioModules.loopback }});
       await _pactlExec('pactl set-sink-mute NearcadeVirtual 0');
       _lastLoopbackSink = current;
@@ -215,8 +224,31 @@ const AUDIO_BLACKLIST = [
 let _targetProcess = null;
 let _routingInterval = null;
 
+async function ensureLoopback() {
+  if (IDLE || process.platform !== 'linux' || _vAudioModules.loopback) return;
+  let hwSink = (await _pactlExec('pactl get-default-sink')).trim();
+  if (!hwSink || hwSink.includes('Nearcade')) {
+    const sinksRaw = await _pactlExec('pactl list short sinks');
+    const fallback = (sinksRaw || '').split('\n').find(l => !l.includes('Nearcade') && l.trim() !== '');
+    if (fallback) hwSink = fallback.trim().split(/\s+/)[1];
+  }
+  if (!hwSink) return;
+  _vAudioModules.loopback = await _pactlExec(
+    `pactl load-module module-loopback source=NearcadeVirtual.monitor sink=${hwSink} latency_msec=100 adjust_time=1`
+  );
+  startLoopbackWatcher();
+  log(`Loopback mirror attached to: ${hwSink}`);
+}
+
 function routeGameAudio(gameProcessName) {
-  _targetProcess = (gameProcessName && gameProcessName !== 'ALL_DESKTOP') ? gameProcessName.toLowerCase() : null;
+  if (IDLE && (!gameProcessName || gameProcessName === 'ALL_DESKTOP')) {
+    stopRoutingDaemon();
+    log('Idle/auto-host mode: refusing ALL_DESKTOP audio routing to protect host desktop audio.');
+    return;
+  }
+  ensureLoopback().catch(() => {});
+  const baseName = gameProcessName ? require('path').basename(String(gameProcessName)) : '';
+  _targetProcess = (baseName && baseName !== 'ALL_DESKTOP') ? baseName.toLowerCase() : null;
 
   if (_routingInterval) clearInterval(_routingInterval);
 
@@ -231,6 +263,12 @@ function stopRoutingDaemon() {
   if (_routingInterval) {
     clearInterval(_routingInterval);
     _routingInterval = null;
+  }
+  stopLoopbackWatcher();
+  if (_vAudioModules.loopback) {
+    const lbId = _vAudioModules.loopback.trim();
+    _vAudioModules.loopback = null;
+    if (/^\d+$/.test(lbId)) _pactlExec(`pactl unload-module ${lbId}`).catch(() => {});
   }
 }
 

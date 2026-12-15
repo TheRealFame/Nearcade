@@ -581,6 +581,11 @@ if (isArcadeWorker && process.platform === 'linux') {
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 // Common decoding features across all platforms
 _enabledFeatures.add('PlatformHEVCDecoderSupport');
+if (process.platform === 'linux') {
+  // Prevent washed-out colors when dragging between HDR and SDR monitors on Wayland
+  _disabledFeatures.add('WaylandWpColorManagerV1');
+  _disabledFeatures.add('WaylandPerWindowColorProfile');
+}
 
 if (_enabledFeatures.size > 0) {
   app.commandLine.appendSwitch('enable-features', Array.from(_enabledFeatures).join(','));
@@ -703,6 +708,55 @@ async function createWindow() {
   const port = await startServer();
   console.log('[electron] server ready on port', port);
 
+  let companionHostWin = null;
+
+  global.onCompanionRequestHost = ({ mode, display } = {}) => {
+    try {
+      const params = ['companionHost=1'];
+      const method = (settings && settings.captureMethod) || (process.platform === 'linux' ? 'gstreamer_webrtc' : '');
+      if (method) params.push(`pipeline=${encodeURIComponent(method)}`);
+      if (method === 'gstreamer_webrtc') params.push('gst=1');
+      else if (method === 'ffmpeg') params.push('ff=1');
+      else if (method === 'custom_webcodecs') params.push('wc=2');
+      else if (method === 'webcodecs') params.push('wc=1');
+      if (mode === 'virtual' && display && display.id) {
+        params.push(`virtualDisplayId=${encodeURIComponent(display.id)}`);
+      }
+      const targetUrl = `http://localhost:${port}/host?${params.join('&')}`;
+      if (companionHostWin && !companionHostWin.isDestroyed()) {
+        const curUrl = companionHostWin.webContents.getURL() || '';
+        if (curUrl === targetUrl && mode !== 'virtual') return;
+        companionHostWin.loadURL(targetUrl);
+        return;
+      }
+      companionHostWin = new BrowserWindow({
+        width: 960,
+        height: 600,
+        show: false,
+        title: 'Nearcade Companion Capture',
+        webPreferences: {
+          nodeIntegration: false,
+          contextIsolation: true,
+          preload: path.join(__dirname, 'electron-preload.js'),
+        },
+        autoHideMenuBar: true,
+      });
+      companionHostWin.on('closed', () => { companionHostWin = null; });
+      companionHostWin.loadURL(targetUrl);
+    } catch (e) {
+      console.warn('[electron] onCompanionRequestHost error:', e.message);
+    }
+  };
+
+  global.onCompanionStopHost = () => {
+    try {
+      if (companionHostWin && !companionHostWin.isDestroyed()) {
+        companionHostWin.close();
+        companionHostWin = null;
+      }
+    } catch (_) {}
+  };
+
   const explicitCliPortrait = process.argv.includes('-portrait') || process.argv.includes('--portrait');
   const explicitCliHandheld = process.argv.includes('-handheld') || process.argv.includes('--handheld') || process.argv.includes('-tv') || process.argv.includes('--tv');
 
@@ -767,7 +821,25 @@ async function createWindow() {
       }
     }, 3000);
   } else {
-    win.once('ready-to-show', () => { if (!isArcadeWorker) win.show(); });
+    const shouldStartMinimized = !!(
+      settings.startMinimized ||
+      process.argv.includes('--minimized') ||
+      process.argv.includes('--start-minimized')
+    );
+    win.once('ready-to-show', () => {
+      if (isArcadeWorker) return;
+      if (shouldStartMinimized) {
+        if (settings.tray !== false && tray) {
+          win.hide();
+          console.log('[electron] Started minimized to system tray.');
+        } else {
+          win.minimize();
+          console.log('[electron] Started minimized.');
+        }
+        return;
+      }
+      win.show();
+    });
   }
   // Blank-screen detection: Monitor for 3 seconds after ready-to-show
   let blankScreenDetected = false;
@@ -850,12 +922,12 @@ async function createWindow() {
     }
     if (url.includes('/host')) {
       win.webContents.insertCSS(`
-        body { animation: nsFadeIn 1.5s ease both; }
+        body { animation: nsFadeIn 0.2s ease both; }
         @keyframes nsFadeIn { from { opacity: 0; } to { opacity: 1; } }
       `);
     } else if (url.includes('/dashboard')) {
       win.webContents.insertCSS(`
-        body { animation: nsDashFade 0.6s ease both; }
+        body { animation: nsDashFade 0.18s ease both; }
         @keyframes nsDashFade { from { background: #e2e8f0; opacity: 0; } to { opacity: 1; } }
       `);
     }
@@ -927,15 +999,22 @@ async function createWindow() {
   const ctx = { win, tray, serverPort: port, settings, isWebCodecs, isFFmpegCapture, isGstWebRTC, isHandheld, isPortrait, isGamescopeEnv, isSteamDeckHardware, scheduleGamescopeRefocus, refocusGamescopeWindow };
   registerIpcHandlers(ctx);
 
+  let _resizeSaveTimer = null;
   win.on('resize', () => {
+    if (!win || win.isFullScreen() || win.isMaximized() || isFullscreen || isPortrait || isGamescopeEnv) return;
     const [w, h] = win.getSize();
-    settings.w = w; settings.h = h;
-    saveSettings({ w, h });
+    clearTimeout(_resizeSaveTimer);
+    _resizeSaveTimer = setTimeout(() => {
+      if (!win || win.isFullScreen() || win.isMaximized()) return;
+      settings.w = w; settings.h = h;
+      saveSettings({ w, h });
+    }, 200);
   });
 
   win.on('closed', () => { win = null; ctx.win = null; });
+  win.on('moved', () => { if (win && !win.isDestroyed()) win.webContents.invalidate(); });
 
-  if (!isGamescopeEnv) {
+  if (!isGamescopeEnv && !isArcadeWorker) {
     const trayIcon = nativeImage.createFromPath(path.join(__dirname, '..', '..', 'assets', 'NearcadeLogo.png')).resize({ height: 22 });
     tray = new Tray(trayIcon);
     ctx.tray = tray;
@@ -950,7 +1029,7 @@ async function createWindow() {
 
   win.on('close', (e) => {
     if (!app.isQuiting) {
-      if (isGamescopeEnv || !settings.tray) {
+      if (isGamescopeEnv || isArcadeWorker || !settings.tray) {
         app.isQuiting = true;
         app.quit();
       } else {
@@ -1176,11 +1255,12 @@ let _isCleanupDelayDone = false;
 app.on('before-quit', (e) => {
   if (!_isCleanupDelayDone) {
     e.preventDefault();
+    try { if (win && !win.isDestroyed()) win.hide(); } catch (_) {}
     if (serverCore && serverCore.cleanup) serverCore.cleanup(true);
     setTimeout(() => {
       _isCleanupDelayDone = true;
       app.quit();
-    }, 250);
+    }, 120);
   }
 });
 

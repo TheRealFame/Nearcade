@@ -41,13 +41,13 @@ CFLAGS_CC_Debug := \
 	-O3
 
 INCS_Debug := \
-	-I/home/fame/.cache/node-gyp/22.23.2/include/node \
-	-I/home/fame/.cache/node-gyp/22.23.2/src \
-	-I/home/fame/.cache/node-gyp/22.23.2/deps/openssl/config \
-	-I/home/fame/.cache/node-gyp/22.23.2/deps/openssl/openssl/include \
-	-I/home/fame/.cache/node-gyp/22.23.2/deps/uv/include \
-	-I/home/fame/.cache/node-gyp/22.23.2/deps/zlib \
-	-I/home/fame/.cache/node-gyp/22.23.2/deps/v8/include \
+	-I/home/fame/.cache/node-gyp/22.23.5/include/node \
+	-I/home/fame/.cache/node-gyp/22.23.5/src \
+	-I/home/fame/.cache/node-gyp/22.23.5/deps/openssl/config \
+	-I/home/fame/.cache/node-gyp/22.23.5/deps/openssl/openssl/include \
+	-I/home/fame/.cache/node-gyp/22.23.5/deps/uv/include \
+	-I/home/fame/.cache/node-gyp/22.23.5/deps/zlib \
+	-I/home/fame/.cache/node-gyp/22.23.5/deps/v8/include \
 	-I/home/fame/Documents/Nearcade/node_modules/node-addon-api
 
 DEFS_Release := \
@@ -87,13 +87,13 @@ CFLAGS_CC_Release := \
 	-O3
 
 INCS_Release := \
-	-I/home/fame/.cache/node-gyp/22.23.2/include/node \
-	-I/home/fame/.cache/node-gyp/22.23.2/src \
-	-I/home/fame/.cache/node-gyp/22.23.2/deps/openssl/config \
-	-I/home/fame/.cache/node-gyp/22.23.2/deps/openssl/openssl/include \
-	-I/home/fame/.cache/node-gyp/22.23.2/deps/uv/include \
-	-I/home/fame/.cache/node-gyp/22.23.2/deps/zlib \
-	-I/home/fame/.cache/node-gyp/22.23.2/deps/v8/include \
+	-I/home/fame/.cache/node-gyp/22.23.5/include/node \
+	-I/home/fame/.cache/node-gyp/22.23.5/src \
+	-I/home/fame/.cache/node-gyp/22.23.5/deps/openssl/config \
+	-I/home/fame/.cache/node-gyp/22.23.5/deps/openssl/openssl/include \
+	-I/home/fame/.cache/node-gyp/22.23.5/deps/uv/include \
+	-I/home/fame/.cache/node-gyp/22.23.5/deps/zlib \
+	-I/home/fame/.cache/node-gyp/22.23.5/deps/v8/include \
 	-I/home/fame/Documents/Nearcade/node_modules/node-addon-api
 
 OBJS := \

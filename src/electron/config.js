@@ -61,7 +61,7 @@ function getDefaultZeroCopy() {
 const DEFAULTS = {
   encoder: 'gpu', codec: 'h264', preset: 'fast',
   alwaysOnTop: false, w: 1280, h: 800,
-  tray: true, rumble: true, discordRPC: true,
+  tray: true, startMinimized: false, rumble: true, discordRPC: true,
   hwDecode: true, fpsUnlock: false, vsyncOff: false, zeroCopy: getDefaultZeroCopy(),
   hidePreviewOnStart: false, captureMic: false,
   ffmpegExperimental: false,

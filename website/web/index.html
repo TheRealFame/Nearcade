@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Nearcade Web — Prototype Lab</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: #0b0e14; color: #e5e7eb;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex; flex-direction: column; height: 100vh;
+    }
+    header {
+      padding: 10px 16px; background: #131824; border-bottom: 1px solid #263044;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .title { font-weight: 700; font-size: 15px; color: #ff6b4a; }
+    .links { display: flex; gap: 10px; font-size: 13px; }
+    .links a {
+      color: #93c5fd; text-decoration: none; padding: 5px 10px;
+      border: 1px solid #2c3a54; border-radius: 6px; background: #1a2233;
+    }
+    .links a:hover { background: #232d42; }
+    main { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; min-height: 0; min-width: 0; overflow: hidden; }
+    .pane { display: flex; flex-direction: column; border: 1px solid #263044; border-radius: 8px; overflow: hidden; background: #111520; min-height: 0; min-width: 0; }
+    .pane-head { padding: 6px 12px; font-size: 12px; font-weight: 600; background: #171d2b; border-bottom: 1px solid #263044; color: #cbd5e1; flex-shrink: 0; }
+    iframe { flex: 1; width: 100%; height: 100%; min-height: 0; min-width: 0; border: 0; display: block; }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <span class="title">Nearcade Web — Prototype Lab</span>
+      <span style="font-size:12px;color:#94a3b8;margin-left:8px;">Zero-install browser-to-browser 60fps canvas + WebAudio + WebRTC input</span>
+    </div>
+    <div class="links">
+      <button id="toggleViewerBtn" style="background:#263044;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:12px;">Unload Split Viewer</button>
+      <a href="./host.html?room=DEMO" target="_blank">Open Host in New Tab</a>
+      <a id="openViewerTabLink" href="./viewer.html?room=DEMO" target="_blank">Open Viewer in New Tab</a>
+    </div>
+  </header>
+  <main>
+    <section class="pane">
+      <div class="pane-head">HOST TAB (60fps Canvas + WebAudio + Virtual Gamepad Slots)</div>
+      <iframe id="hostFrame" src="./host.html?room=DEMO" allow="autoplay"></iframe>
+    </section>
+    <section class="pane" id="viewerPane">
+      <div class="pane-head">VIEWER TAB (Player 2 — WebRTC Stream + Controller / WASD / Touch Input)</div>
+      <iframe id="viewerFrame" src="./viewer.html?room=DEMO" allow="autoplay; gamepad"></iframe>
+    </section>
+  </main>
+  <script>
+    const btn = document.getElementById('toggleViewerBtn');
+    const vf = document.getElementById('viewerFrame');
+    let loaded = true;
+    function setSplitViewer(on) {
+      loaded = on;
+      vf.src = loaded ? './viewer.html?room=DEMO' : 'about:blank';
+      btn.textContent = loaded ? 'Unload Split Viewer' : 'Load Split Viewer (P2)';
+    }
+    btn.onclick = () => setSplitViewer(!loaded);
+  </script>
+</body>
+</html>

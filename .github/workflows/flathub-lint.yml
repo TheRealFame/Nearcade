@@ -1,0 +1,20 @@
+name: Lint Flathub Metadata
+
+on:
+  push:
+    paths:
+      - 'packaging/flathub/**'
+  pull_request:
+    paths:
+      - 'packaging/flathub/**'
+
+jobs:
+  lint-metainfo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate AppStream metainfo
+        run: |
+          sudo apt-get update && sudo apt-get install -y appstream desktop-file-utils
+          desktop-file-validate packaging/flathub/io.github.therealfame.Nearcade.desktop
+          appstreamcli validate --no-net packaging/flathub/io.github.therealfame.Nearcade.metainfo.xml

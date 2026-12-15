@@ -139,6 +139,7 @@ const MAX_VIEWER_CONTROLLERS = 1;
 let uinputProc = null;
 let audioProc = null;
 const viewers = new Map();
+const viewerWcHttpStreams = new Map();
 const viewerNames = new Map();
 const viewerTokens = new Map();
 const viewerColors = new Map();
@@ -210,6 +211,7 @@ function saveFriendsConfig(updates) {
 
 let _gstOfferStr = null;
 let _lastWcConfig = null;
+let _lastWcKeyframe = null;
 let _gstIceCandidates = [];
 
 // Route GStreamer WebRTC outputs (Offers/ICE) back to viewers
@@ -246,6 +248,44 @@ captureManager.setGstSignalingCallback((msg) => {
   }
 });
 
+captureManager.on('wc-config', (cfg) => {
+  _lastWcConfig = cfg;
+  _lastWcKeyframe = null;
+  const readyMsg = JSON.stringify({ type: 'host-stream-ready', title: 'Virtual Display' });
+  try {
+    viewers.forEach((vws) => {
+      if (vws && vws.readyState === 1) {
+        vws.send(readyMsg);
+        vws.send(cfg);
+      }
+    });
+  } catch (_) {}
+});
+
+captureManager.on('wc-chunk', (buf) => {
+  const isKey = buf.length > 0 && buf[0] === 1;
+  if (isKey) _lastWcKeyframe = buf;
+  viewers.forEach((vws, vid) => {
+    const httpRes = viewerWcHttpStreams.get(vid);
+    if (httpRes && !httpRes.writableEnded) {
+      if (!isKey && httpRes.writableLength > 262144) return;
+      const hdr = Buffer.allocUnsafe(4);
+      hdr.writeUInt32BE(buf.length, 0);
+      try {
+        httpRes.write(hdr);
+        httpRes.write(buf);
+      } catch (_) {
+        viewerWcHttpStreams.delete(vid);
+      }
+      return;
+    }
+    if (vws && vws.readyState === 1) {
+      if (buf.length > 0 && buf[0] === 0 && vws.bufferedAmount > 131072) return;
+      vws.send(buf);
+    }
+  });
+});
+
 const { Worker } = require('worker_threads');
 
 const PusherRaw = require('pusher-js');
@@ -279,6 +319,7 @@ function spawnAudioWorker() {
   _audioWorker = new Worker(path.join(__dirname, '..', 'sidecar', 'audio', 'audio_worker.js'), {
     workerData: {
       isPackaged,
+      idle: process.argv.includes('--arcade-worker'),
       daemonPath: fs.existsSync(daemonPath) ? daemonPath : null,
     }
   });
@@ -697,6 +738,56 @@ function broadcastToArcade(msg) {
 const CONFIG_VERSION = 4;
 const CONFIG_FILE = path.join(dataDir, 'nearcade.config.json');
 const FRIENDS_FILE = path.join(dataDir, 'friends.json');
+const VirtualDisplayManager = require('../sidecar/capture/VirtualDisplayManager');
+const virtualDisplayMgr = new VirtualDisplayManager(dataDir);
+virtualDisplayMgr.cleanupOrphanedOutputs().catch(() => {});
+virtualDisplayMgr.startAdbReverseMonitor(Number(process.env.PORT) || 3000);
+const COMPANIONS_FILE = path.join(dataDir, 'companions.json');
+let _pendingCompanionPins = new Map(); // pin -> { expiresAt }
+
+function _hashCompanionToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+function loadCompanions() {
+  try {
+    if (fs.existsSync(COMPANIONS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(COMPANIONS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {
+    console.warn('[Companions] Failed to read companions.json:', e.message);
+  }
+  return [];
+}
+
+function saveCompanions(list) {
+  try {
+    if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(COMPANIONS_FILE, JSON.stringify(list, null, 2), { mode: 0o600 });
+  } catch (e) {
+    console.error('[Companions] Failed to save companions.json:', e.message);
+  }
+}
+
+function authenticateCompanionToken(token) {
+  const clean = String(token || '').trim();
+  if (!clean) return null;
+  const hash = _hashCompanionToken(clean);
+  const companions = loadCompanions();
+  const match = companions.find((c) => c.tokenHash === hash);
+  if (!match) return null;
+  match.lastSeen = Date.now();
+  saveCompanions(companions);
+  return match;
+}
+
+function authenticateCompanionRequest(req) {
+  const auth = String(req.headers['authorization'] || '');
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const queryToken = String((req.query && req.query.deviceToken) || '').trim();
+  return authenticateCompanionToken(bearer || queryToken);
+}
 const DEFAULT_ARCADE_URL = 'https://nearcade.cutefame.net';
 
 function migrateConfig(cfg) {
@@ -803,8 +894,9 @@ async function main() {
   console.log("");
   if (process.platform === 'win32') {
     console.log("============================================================");
-    console.log("  WINDOWS - EXPERIMENTAL MODE");
+    console.log("  WINDOWS - EXPERIMENTAL / COMMUNITY-SUPPORTED MODE");
     console.log("============================================================");
+    console.log("  STATUS:   Developed on Linux; Windows fixes rely on PRs");
     console.log("  GAMEPAD:  Requires ViGEmBus driver");
     console.log("            https://github.com/nefarius/ViGEmBus/releases");
     console.log("  INPUT:    KBM (keyboard/mouse) working");
@@ -914,7 +1006,9 @@ async function main() {
     res.setHeader("Permissions-Policy", "gamepad=*, display-capture=(self)");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS, DELETE");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Allow-Private-Network", "true");
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
   });
@@ -1077,6 +1171,8 @@ async function main() {
   });
 
   app.get("/api/pin-required", (req, res) => {
+    const dev = authenticateCompanionRequest(req);
+    if (dev) return res.json({ required: false, companion: true });
     const clientIp = req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'unknown';
     const hasTunnelHeader = !!req.headers['cf-connecting-ip'] || !!req.headers['x-forwarded-for'];
     res.json({ required: pinEnabled && shouldRequirePin(clientIp, hasTunnelHeader) });
@@ -1170,6 +1266,8 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
   });
 
   app.get('/api/session-password-status', (req, res) => {
+    const dev = authenticateCompanionRequest(req);
+    if (dev) return res.json({ hasPassword: false, companion: true });
     res.json({ hasPassword: !!sessionPassword });
   });
 
@@ -1297,6 +1395,394 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     const next = friends.filter(f => f.uuid !== uuid);
     saveFriendsConfig({ friends: next });
     res.json({ ok: true, friends: next });
+  });
+
+  // ── Companion Device Pairing & Virtual Display API ───────────────────────
+  app.post("/api/companions/pair/start", adminMiddleware, actionLimiter, (req, res) => {
+    const now = Date.now();
+    for (const [k, v] of _pendingCompanionPins.entries()) {
+      if (v.expiresAt <= now) _pendingCompanionPins.delete(k);
+    }
+    const pin = String(Math.floor(100000 + Math.random() * 900000));
+    _pendingCompanionPins.set(pin, { expiresAt: now + 60 * 1000 });
+    res.json({ ok: true, pin, expiresInSec: 60 });
+  });
+
+  app.post("/api/companions/authorize", adminMiddleware, actionLimiter, express.json(), (req, res) => {
+    const pin = String((req.body && req.body.pin) || '').trim();
+    if (!/^\d{6}$/.test(pin)) {
+      return res.status(400).json({ ok: false, error: 'Please enter a valid 6-digit PIN' });
+    }
+    const now = Date.now();
+    for (const [k, v] of _pendingCompanionPins.entries()) {
+      if (v.expiresAt <= now) _pendingCompanionPins.delete(k);
+    }
+    const deviceName = String((req.body && req.body.deviceName) || 'Companion Device').trim().slice(0, 48) || 'Companion Device';
+    _pendingCompanionPins.set(pin, { expiresAt: now + 120 * 1000, deviceName });
+    res.json({ ok: true, pin, expiresInSec: 120 });
+  });
+
+  app.post("/api/companions/pair/complete", actionLimiter, express.json(), (req, res) => {
+    const pin = String((req.body && req.body.pin) || '').trim();
+    const name = String((req.body && req.body.deviceName) || 'Companion Device').trim().slice(0, 48) || 'Companion Device';
+    const pending = _pendingCompanionPins.get(pin);
+    if (!pending || pending.expiresAt < Date.now()) {
+      _pendingCompanionPins.delete(pin);
+      return res.status(403).json({ ok: false, error: 'Invalid or expired pairing PIN' });
+    }
+    _pendingCompanionPins.delete(pin);
+    const deviceToken = crypto.randomBytes(24).toString('hex');
+    const deviceId = 'dev-' + crypto.randomBytes(6).toString('hex');
+    const companions = loadCompanions();
+    companions.push({
+      deviceId,
+      name,
+      tokenHash: _hashCompanionToken(deviceToken),
+      pairedAt: Date.now(),
+      lastSeen: Date.now(),
+      boundDisplayId: null
+    });
+    saveCompanions(companions);
+    res.json({ ok: true, deviceId, deviceToken, name });
+  });
+
+  app.get("/api/companions/list", adminMiddleware, (req, res) => {
+    const safe = loadCompanions().map(({ tokenHash, ...rest }) => rest);
+    res.json({ ok: true, companions: safe });
+  });
+
+  app.post("/api/companions/bind", adminMiddleware, express.json(), (req, res) => {
+    const deviceId = String((req.body && req.body.deviceId) || '').trim();
+    const displayId = req.body && req.body.displayId ? String(req.body.displayId).trim() : null;
+    const companions = loadCompanions();
+    const dev = companions.find((c) => c.deviceId === deviceId);
+    if (!dev) return res.status(404).json({ ok: false, error: 'Companion device not found' });
+
+    if (displayId) {
+      const disp = virtualDisplayMgr.get(displayId);
+      if (!disp) return res.status(404).json({ ok: false, error: 'Virtual display not found' });
+      for (const c of companions) {
+        if (c.boundDisplayId === displayId && c.deviceId !== deviceId) c.boundDisplayId = null;
+      }
+      virtualDisplayMgr.unbindDevice(deviceId);
+      virtualDisplayMgr.update(displayId, { boundDeviceId: deviceId });
+    } else {
+      virtualDisplayMgr.unbindDevice(deviceId);
+    }
+    dev.boundDisplayId = displayId;
+    saveCompanions(companions);
+    res.json({ ok: true, deviceId, boundDisplayId: displayId });
+  });
+
+  app.delete("/api/companions/:deviceId", adminMiddleware, (req, res) => {
+    const deviceId = String(req.params.deviceId || '').trim();
+    const companions = loadCompanions();
+    const next = companions.filter((c) => c.deviceId !== deviceId);
+    if (next.length === companions.length) {
+      return res.status(404).json({ ok: false, error: 'Companion device not found' });
+    }
+    virtualDisplayMgr.unbindDevice(deviceId);
+    saveCompanions(next);
+    res.json({ ok: true });
+  });
+
+  app.get("/api/wc-stream/:viewerId", (req, res) => {
+    const dev = authenticateCompanionRequest(req);
+    if (!dev) return res.status(403).end();
+    const vid = String(req.params.viewerId || '').trim();
+    if (!vid) return res.status(400).end();
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no'
+    });
+    if (res.socket && typeof res.socket.setNoDelay === 'function') {
+      res.socket.setNoDelay(true);
+    }
+    viewerWcHttpStreams.set(vid, res);
+    req.on('close', () => {
+      if (viewerWcHttpStreams.get(vid) === res) viewerWcHttpStreams.delete(vid);
+    });
+  });
+
+  app.get("/api/companions/session", (req, res) => {
+    const dev = authenticateCompanionRequest(req);
+    if (!dev) return res.status(403).json({ ok: false, error: 'Unauthorized companion device' });
+    const boundDisplay = dev.boundDisplayId ? virtualDisplayMgr.get(dev.boundDisplayId) : null;
+    if (boundDisplay && boundDisplay.loopbackOnly) {
+      const remoteAddr = req.socket.remoteAddress || '';
+      const isLocal = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+      if (!isLocal) {
+        return res.status(403).json({ ok: false, error: 'Loopback-only virtual display cannot be accessed over Wi-Fi/LAN' });
+      }
+    }
+    const remoteAddr = req.socket.remoteAddress || '';
+    const isLocal = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+    const displays = virtualDisplayMgr.list()
+      .filter((d) => !d.loopbackOnly || isLocal)
+      .map((d) => ({
+        id: d.id,
+        name: d.name,
+        width: d.width,
+        height: d.height,
+        fps: d.fps,
+        position: d.position,
+        active: d.active,
+        loopbackOnly: d.loopbackOnly,
+        allowInput: d.allowInput,
+        boundDeviceId: d.boundDeviceId
+      }));
+    res.json({
+      ok: true,
+      deviceId: dev.deviceId,
+      name: dev.name,
+      hosting: !!hostWS,
+      streaming: !!hostStreaming,
+      boundDisplay,
+      displays
+    });
+  });
+
+  app.post("/api/companions/session/start-virtual", express.json(), async (req, res) => {
+    const dev = authenticateCompanionRequest(req);
+    if (!dev) return res.status(403).json({ ok: false, error: 'Unauthorized companion device' });
+    const remoteAddr = req.socket.remoteAddress || '';
+    const isLocal = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+    try {
+      let displayId = (req.body && req.body.displayId) || dev.boundDisplayId || null;
+      let disp = displayId ? virtualDisplayMgr.get(displayId) : null;
+      if (!disp) {
+        const existing = virtualDisplayMgr.list().find((d) => !d.boundDeviceId || d.boundDeviceId === dev.deviceId);
+        if (existing) {
+          disp = existing;
+        } else {
+          disp = virtualDisplayMgr.create({
+            name: dev.name || 'CompanionDisplay',
+            width: Number(req.body && req.body.width) || 1920,
+            height: Number(req.body && req.body.height) || 1200,
+            fps: 60,
+            position: 'right',
+            loopbackOnly: isLocal,
+            allowInput: true
+          });
+        }
+        displayId = disp.id;
+      }
+      if (disp.loopbackOnly && !isLocal) {
+        return res.status(403).json({ ok: false, error: 'Loopback-only virtual display cannot be started over Wi-Fi/LAN' });
+      }
+      virtualDisplayMgr.unbindDevice(dev.deviceId);
+      virtualDisplayMgr.update(displayId, { boundDeviceId: dev.deviceId });
+      const companions = loadCompanions();
+      const idx = companions.findIndex((c) => c.deviceId === dev.deviceId);
+      if (idx !== -1) {
+        companions[idx].boundDisplayId = displayId;
+        saveCompanions(companions);
+      }
+      const serverPort = (server && server.address && server.address()) ? server.address().port : 3000;
+      const started = await virtualDisplayMgr.start(displayId, serverPort);
+      if ((!hostWS || !hostStreaming) && typeof global.onCompanionRequestHost === 'function') {
+        try { global.onCompanionRequestHost({ mode: 'virtual', display: started }); } catch (_) {}
+      }
+      res.json({ ok: true, display: started });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.post("/api/companions/session/start-main", express.json(), async (req, res) => {
+    const dev = authenticateCompanionRequest(req);
+    if (!dev) return res.status(403).json({ ok: false, error: 'Unauthorized companion device' });
+    if (!hostWS && typeof global.onCompanionRequestHost === 'function') {
+      try { global.onCompanionRequestHost({ mode: 'main', device: dev }); } catch (_) {}
+    }
+    res.json({ ok: true, hosting: !!hostWS });
+  });
+
+  app.post("/api/companions/session/stop-virtual", express.json(), async (req, res) => {
+    const dev = authenticateCompanionRequest(req);
+    if (!dev) return res.status(403).json({ ok: false, error: 'Unauthorized companion device' });
+    const displayId = (req.body && req.body.displayId) || dev.boundDisplayId;
+    if (typeof global.onCompanionStopHost === 'function') {
+      try { global.onCompanionStopHost(); } catch (_) {}
+    }
+    if (!displayId) return res.json({ ok: true });
+    try {
+      await virtualDisplayMgr.stop(displayId);
+      res.json({ ok: true, display: virtualDisplayMgr.get(displayId) });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  async function getVdCaptureSetupStatus() {
+    if (process.platform !== 'linux') {
+      return { ok: true, platform: process.platform, supported: false };
+    }
+    const drmBin = path.join(__dirname, '..', 'sidecar', 'capture', 'drm_tiles_capture');
+    const drmBinary = fs.existsSync(drmBin);
+    let drmCap = false;
+    if (drmBinary) {
+      const capBin = fs.existsSync('/usr/sbin/getcap') ? '/usr/sbin/getcap' : 'getcap';
+      const capRes = await virtualDisplayMgr._exec(capBin, [drmBin], 1500);
+      drmCap = !!(capRes.ok && capRes.stdout.includes('cap_sys_admin'));
+    }
+    let vkmsLoaded = false;
+    try { vkmsLoaded = fs.existsSync('/sys/module/vkms'); } catch (_) {}
+    const udevRule = fs.existsSync('/etc/udev/rules.d/51-android.rules');
+    return {
+      ok: true,
+      platform: 'linux',
+      supported: true,
+      vkmsLoaded,
+      drmBinary,
+      drmCap,
+      udevRule,
+      ready: !!(vkmsLoaded && drmBinary && drmCap && udevRule)
+    };
+  }
+
+  app.get("/api/app-autostart", adminMiddleware, (req, res) => {
+    try {
+      if (process.platform === 'linux') {
+        const desktopPath = path.join(os.homedir(), '.config', 'autostart', 'nearcade.desktop');
+        const enabled = fs.existsSync(desktopPath) && !/X-GNOME-Autostart-enabled\s*=\s*false/i.test(fs.readFileSync(desktopPath, 'utf8'));
+        return res.json({ ok: true, enabled });
+      }
+      return res.json({ ok: true, enabled: false });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.post("/api/app-autostart", adminMiddleware, express.json(), (req, res) => {
+    try {
+      const enabled = !!(req.body && req.body.enabled);
+      if (process.platform === 'linux') {
+        const dir = path.join(os.homedir(), '.config', 'autostart');
+        const desktopPath = path.join(dir, 'nearcade.desktop');
+        if (!enabled) {
+          if (fs.existsSync(desktopPath)) fs.unlinkSync(desktopPath);
+          return res.json({ ok: true, enabled: false });
+        }
+        fs.mkdirSync(dir, { recursive: true });
+        const repoRoot = path.join(__dirname, '..', '..');
+        const execCmd = process.env.APPIMAGE
+          ? process.env.APPIMAGE
+          : `${process.execPath} ${repoRoot}`;
+        const content = [
+          '[Desktop Entry]',
+          'Type=Application',
+          'Name=Nearcade',
+          'Comment=Nearcade Host & Virtual Display Companion',
+          `Exec=${execCmd}`,
+          `Path=${repoRoot}`,
+          'Terminal=false',
+          'X-GNOME-Autostart-enabled=true',
+          ''
+        ].join('\n');
+        fs.writeFileSync(desktopPath, content, 'utf8');
+        return res.json({ ok: true, enabled: true });
+      }
+      return res.json({ ok: false, error: 'Autostart toggle only implemented for Linux.' });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.get("/api/virtual-displays/setup-status", adminMiddleware, async (req, res) => {
+    try {
+      res.json(await getVdCaptureSetupStatus());
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.post("/api/virtual-displays/setup-vkms", adminMiddleware, actionLimiter, async (req, res) => {
+    if (process.platform !== 'linux') {
+      return res.json({ ok: false, error: 'Only needed on Linux hosts.' });
+    }
+    const scriptPath = path.join(__dirname, '..', '..', 'bin', 'setup-vkms-capture.sh');
+    if (!fs.existsSync(scriptPath)) {
+      return res.status(404).json({ ok: false, error: 'Setup script not found.' });
+    }
+    try {
+      const { execFile } = require('child_process');
+      const out = await new Promise((resolve) => {
+        execFile('pkexec', ['bash', scriptPath], { timeout: 60000 }, (err, stdout, stderr) => {
+          resolve({ ok: !err, code: err ? (err.code || 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') });
+        });
+      });
+      await virtualDisplayMgr.cleanupOrphanedOutputs().catch(() => {});
+      const status = await getVdCaptureSetupStatus();
+      res.json({ ...out, status });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.get("/api/virtual-displays", adminMiddleware, (req, res) => {
+    res.json({ ok: true, displays: virtualDisplayMgr.list() });
+  });
+
+  app.post("/api/virtual-displays", adminMiddleware, actionLimiter, express.json(), async (req, res) => {
+    try {
+      const display = virtualDisplayMgr.create(req.body || {});
+      res.json({ ok: true, display });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.put("/api/virtual-displays/:id", adminMiddleware, actionLimiter, express.json(), async (req, res) => {
+    try {
+      const existing = virtualDisplayMgr.get(req.params.id);
+      if (!existing) return res.status(404).json({ ok: false, error: 'Virtual display not found' });
+      const b = req.body || {};
+      const patch = {};
+      if (b.name !== undefined) patch.name = String(b.name).trim() || existing.name;
+      if (b.width !== undefined) patch.width = Math.max(640, Math.min(3840, parseInt(b.width, 10) || existing.width));
+      if (b.height !== undefined) patch.height = Math.max(480, Math.min(2400, parseInt(b.height, 10) || existing.height));
+      if (b.fps !== undefined) patch.fps = Math.max(15, Math.min(144, parseInt(b.fps, 10) || existing.fps));
+      if (b.position !== undefined) patch.position = ['left', 'right', 'above', 'below'].includes(b.position) ? b.position : existing.position;
+      if (b.loopbackOnly !== undefined) patch.loopbackOnly = !!b.loopbackOnly;
+      if (b.allowInput !== undefined) patch.allowInput = !!b.allowInput;
+      const updated = virtualDisplayMgr.update(req.params.id, patch);
+      res.json({ ok: true, display: updated });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.post("/api/virtual-displays/:id/start", adminMiddleware, actionLimiter, async (req, res) => {
+    try {
+      const serverPort = (server && server.address && server.address()) ? server.address().port : 3000;
+      const display = await virtualDisplayMgr.start(req.params.id, serverPort);
+      res.json({ ok: true, display });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.post("/api/virtual-displays/:id/stop", adminMiddleware, actionLimiter, async (req, res) => {
+    try {
+      await virtualDisplayMgr.stop(req.params.id);
+      res.json({ ok: true, display: virtualDisplayMgr.get(req.params.id) });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.delete("/api/virtual-displays/:id", adminMiddleware, actionLimiter, async (req, res) => {
+    try {
+      const removed = await virtualDisplayMgr.remove(req.params.id);
+      if (!removed) return res.status(404).json({ ok: false, error: 'Virtual display not found' });
+      const companions = loadCompanions().map((c) => c.boundDisplayId === req.params.id ? { ...c, boundDisplayId: null } : c);
+      saveCompanions(companions);
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
   });
 
   // ── Friend ping/invite signature verification ─────────────────────────────
@@ -1545,10 +2031,23 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     res.json({ launchers: detect() });
   });
 
+  const arcadeGamesDir = path.join(dataDir, 'arcade_games');
+  const importedManifestPath = path.join(arcadeGamesDir, 'imported.json');
+  function loadImportedArcadeGames() {
+    try {
+      if (fs.existsSync(importedManifestPath)) {
+        const parsed = JSON.parse(fs.readFileSync(importedManifestPath, 'utf8'));
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    } catch (_) {}
+    return [];
+  }
+
   const gamesCache = { data: null, time: 0, TTL: 300000 }; // 5 minute cache
   app.get("/api/games", fileApiLimiter, (_req, res) => {
+    const imported = loadImportedArcadeGames();
     if (gamesCache.data && Date.now() - gamesCache.time < gamesCache.TTL) {
-      return res.json({ games: gamesCache.data });
+      return res.json({ games: [...imported, ...gamesCache.data] });
     }
 
     const { Worker } = require('worker_threads');
@@ -1569,17 +2068,236 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     worker.on('message', (msg) => {
       if (msg.error) {
         console.error('[api/games] Error detecting games in worker:', msg.error);
-        return res.status(500).json({ error: msg.error, games: [] });
+        return res.status(500).json({ error: msg.error, games: imported });
       }
       gamesCache.data = msg.games;
       gamesCache.time = Date.now();
-      res.json({ games: msg.games });
+      res.json({ games: [...imported, ...msg.games] });
     });
 
     worker.on('error', (err) => {
       console.error('[api/games] Worker crashed:', err);
-      res.status(500).json({ error: 'Worker crashed', games: [] });
+      res.status(500).json({ error: 'Worker crashed', games: imported });
     });
+  });
+
+  app.get("/api/autohost/thumb/:slug", fileApiLimiter, (req, res) => {
+    const slug = String(req.params.slug || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!slug) return res.status(400).end();
+    const thumbPath = path.join(arcadeGamesDir, slug, 'thumb.png');
+    if (fs.existsSync(thumbPath)) return res.sendFile(thumbPath);
+    res.status(404).end();
+  });
+
+  const _freeGameThumbCache = new Map();
+  app.get("/api/autohost/free-game-thumb", async (req, res) => {
+    const rawUrl = String(req.query.url || '').trim();
+    const rawQ = String(req.query.q || '').trim();
+    const cacheKey = rawUrl || rawQ;
+    if (!cacheKey) return res.status(400).end();
+
+    if (_freeGameThumbCache.has(cacheKey)) {
+      const cached = _freeGameThumbCache.get(cacheKey);
+      return cached ? res.redirect(cached) : res.status(404).end();
+    }
+
+    let foundImg = null;
+    if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+      try {
+        const pageRes = await fetch(rawUrl, {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          signal: AbortSignal.timeout(3000)
+        });
+        if (pageRes.ok) {
+          const html = await pageRes.text();
+          const metaTags = html.match(/<meta\b[^>]{0,1024}>/gi) || [];
+          let ogImgUrl = null;
+          for (const tag of metaTags) {
+            const propMatch = tag.match(/\bproperty\s*=\s*["']([^"']+)["']/i);
+            const prop = propMatch ? propMatch[1].toLowerCase() : '';
+            if (prop === 'og:image' || prop === 'twitter:image') {
+              const contentMatch = tag.match(/\bcontent\s*=\s*["']([^"']+)["']/i);
+              if (contentMatch && contentMatch[1]) {
+                ogImgUrl = contentMatch[1];
+                break;
+              }
+            }
+          }
+          if (ogImgUrl) {
+            foundImg = new URL(ogImgUrl, rawUrl).toString();
+          }
+        }
+      } catch (_) { }
+    }
+
+    if (!foundImg && rawQ) {
+      try {
+        const sRes = await fetch(`https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(rawQ)}&l=english&cc=US`, {
+          signal: AbortSignal.timeout(2000)
+        });
+        if (sRes.ok) {
+          const sj = await sRes.json();
+          const first = sj && Array.isArray(sj.items) ? sj.items[0] : null;
+          if (first && first.tiny_image) foundImg = first.tiny_image;
+        }
+      } catch (_) { }
+    }
+
+    _freeGameThumbCache.set(cacheKey, foundImg);
+    return foundImg ? res.redirect(foundImg) : res.status(404).end();
+  });
+
+  app.post("/api/autohost/import-game", adminMiddleware, actionLimiter, express.json({ limit: '150mb' }), async (req, res) => {
+    try {
+      const { filePath, fileName, fileDataBase64, name, thumbBase64 } = req.body || {};
+      const rawName = String(fileName || (filePath ? path.basename(filePath) : '')).trim();
+      if (!rawName) return res.status(400).json({ ok: false, error: 'Missing game file' });
+
+      const cleanDisplayName = (raw) => {
+        let s = String(raw || '')
+          .replace(/\.(appimage|exe|zip|x86_64|sh)$/i, '')
+          .replace(/(?:[-_.]+(x86_64|amd64|x64|win64|win32|linux|macos|darwin|mac|portable|setup|v?\d+(?:\.\d+)*))+$/i, '')
+          .replace(/[_-]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!s) return 'Imported Game';
+        const UPPER = new Set(['hd', 'vr', '3d', '2d', 'ii', 'iii', 'iv', 'dx', 'ex']);
+        return s.split(' ').map(w => UPPER.has(w.toLowerCase()) ? w.toUpperCase() : (w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
+      };
+
+      let gameName = (name && String(name).trim()) ? cleanDisplayName(name) : cleanDisplayName(rawName);
+      let dbThumbUrl = null;
+      try {
+        const dbRes = await fetch(`https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(gameName)}&l=english&cc=US`, {
+          signal: AbortSignal.timeout(1800)
+        });
+        if (dbRes.ok) {
+          const dbJson = await dbRes.json();
+          const first = dbJson && Array.isArray(dbJson.items) ? dbJson.items[0] : null;
+          if (first && first.name) {
+            const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+            if (norm(first.name).includes(norm(gameName)) || norm(gameName).includes(norm(first.name))) {
+              gameName = first.name;
+              dbThumbUrl = first.tiny_image || null;
+            }
+          }
+        }
+      } catch (_) { }
+      const baseSlug = gameName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'game';
+      const slug = `${baseSlug}-${Date.now().toString(36).slice(-4)}`;
+      const gameDir = path.join(arcadeGamesDir, slug);
+      fs.mkdirSync(gameDir, { recursive: true });
+
+      const safeFileName = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const destFile = path.join(gameDir, safeFileName);
+
+      if (fileDataBase64) {
+        const b64 = String(fileDataBase64).replace(/^data:[^;]+;base64,/, '');
+        fs.writeFileSync(destFile, Buffer.from(b64, 'base64'));
+      } else if (filePath && fs.existsSync(String(filePath))) {
+        fs.copyFileSync(String(filePath), destFile);
+      } else {
+        return res.status(400).json({ ok: false, error: 'No file data or readable file path provided' });
+      }
+
+      let targetBin = destFile;
+      const lower = safeFileName.toLowerCase();
+
+      // Extract zip archives safely and auto-detect primary executable
+      if (lower.endsWith('.zip')) {
+        const { execFileSync } = require('child_process');
+        execFileSync('python3', ['-c', `
+import zipfile, os, sys
+zf_path, out_dir = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(zf_path, 'r') as z:
+    for m in z.namelist():
+        target = os.path.realpath(os.path.join(out_dir, m))
+        if not target.startswith(os.path.realpath(out_dir) + os.sep) and target != os.path.realpath(out_dir):
+            continue
+        z.extract(m, out_dir)
+`, destFile, gameDir], { timeout: 30000 });
+        try { fs.unlinkSync(destFile); } catch (_) {}
+
+        const findExec = (dir) => {
+          const entries = fs.readdirSync(dir, { withFileTypes: true });
+          let fallbackExe = null;
+          for (const e of entries) {
+            const p = path.join(dir, e.name);
+            if (e.isDirectory()) {
+              const sub = findExec(p);
+              if (sub) return sub;
+            } else {
+              const ln = e.name.toLowerCase();
+              if (ln.endsWith('.appimage') || ln.endsWith('.x86_64')) return p;
+              if (ln.endsWith('.exe') && !fallbackExe) fallbackExe = p;
+            }
+          }
+          return fallbackExe;
+        };
+        targetBin = findExec(gameDir) || destFile;
+      }
+
+      const targetLower = targetBin.toLowerCase();
+      if (process.platform !== 'win32' && !targetLower.endsWith('.exe')) {
+        try { fs.chmodSync(targetBin, 0o755); } catch (_) {}
+      }
+
+      // Handle thumbnail: custom upload OR auto-extract .DirIcon from AppImage
+      const thumbPath = path.join(gameDir, 'thumb.png');
+      let hasThumb = false;
+      if (thumbBase64) {
+        try {
+          const tb64 = String(thumbBase64).replace(/^data:[^;]+;base64,/, '');
+          fs.writeFileSync(thumbPath, Buffer.from(tb64, 'base64'));
+          hasThumb = true;
+        } catch (_) {}
+      } else if (targetLower.endsWith('.appimage') && process.platform === 'linux') {
+        try {
+          const { execFileSync } = require('child_process');
+          const tmpEx = path.join(os.tmpdir(), `nearcade_appimg_${slug}`);
+          fs.mkdirSync(tmpEx, { recursive: true });
+          execFileSync(targetBin, ['--appimage-extract', '.DirIcon'], { cwd: tmpEx, timeout: 4000, stdio: 'ignore' });
+          const extractedIcon = path.join(tmpEx, 'squashfs-root', '.DirIcon');
+          if (fs.existsSync(extractedIcon)) {
+            fs.copyFileSync(fs.realpathSync(extractedIcon), thumbPath);
+            hasThumb = true;
+          }
+          fs.rmSync(tmpEx, { recursive: true, force: true });
+        } catch (_) {}
+      }
+      if (!hasThumb && dbThumbUrl) {
+        try {
+          const imgRes = await fetch(dbThumbUrl, { signal: AbortSignal.timeout(1800) });
+          if (imgRes.ok) {
+            fs.writeFileSync(thumbPath, Buffer.from(await imgRes.arrayBuffer()));
+            hasThumb = true;
+          }
+        } catch (_) {}
+      }
+
+      const cmd = (targetLower.endsWith('.exe') && process.platform !== 'win32')
+        ? `wine "${targetBin}"`
+        : `"${targetBin}"`;
+
+      const entry = {
+        id: slug,
+        name: gameName,
+        cmd,
+        launcher: 'custom',
+        artCover: hasThumb ? `/api/autohost/thumb/${slug}` : '',
+        importedAt: Date.now()
+      };
+
+      const existing = loadImportedArcadeGames();
+      existing.unshift(entry);
+      fs.writeFileSync(importedManifestPath, JSON.stringify(existing, null, 2), 'utf8');
+      gamesCache.data = null;
+
+      res.json({ ok: true, game: entry });
+    } catch (e) {
+      console.error('[autohost/import-game] Error:', e);
+      res.status(500).json({ ok: false, error: e.message || 'Import failed' });
+    }
   });
 
   require('./core/server/game-art.js')(app);
@@ -1614,11 +2332,29 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     if (!allowedExts.includes(path.extname(resolvedPath).toLowerCase())) {
       return res.status(403).end();
     }
-    // Allow reading image files for launcher covers
+    // Allow reading image files for launcher covers within known safe roots
     try {
-      if (fs.existsSync(resolvedPath) && fs.statSync(resolvedPath).isFile()) {
+      const realPath = fs.realpathSync(resolvedPath);
+      const safeRoots = [
+        os.homedir(),
+        appRoot,
+        '/usr/share',
+        '/opt',
+        '/var/lib/flatpak',
+        '/Applications',
+        process.env.LOCALAPPDATA,
+        process.env.APPDATA,
+        process.env.PROGRAMFILES,
+        process.env['PROGRAMFILES(X86)'],
+        process.env.PROGRAMDATA
+      ].filter(Boolean).map(r => path.resolve(r));
+      const inSafeRoot = safeRoots.some(root => realPath === root || realPath.startsWith(root + path.sep));
+      if (!inSafeRoot) {
+        return res.status(403).end();
+      }
+      if (fs.existsSync(realPath) && fs.statSync(realPath).isFile()) {
         res.setHeader('Cache-Control', 'public, max-age=86400');
-        return res.sendFile(resolvedPath);
+        return res.sendFile(realPath);
       }
     } catch (_) {}
     res.status(404).end();
@@ -1626,19 +2362,157 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
 
   let activeGameProc = null;
   let activeGameCmd = null;
+  let arcadeError = null;
+  let arcadeListed = false;
+  const activeWorkersDir = path.join(dataDir, 'active_arcade_workers');
+  const activeWorkerFile = path.join(activeWorkersDir, `${process.pid}.json`);
 
-  app.get("/api/status", (req, res) => {
+  function readActiveArcadeWorkers() {
+    const workers = [];
+    try {
+      if (!fs.existsSync(activeWorkersDir)) return workers;
+      for (const f of fs.readdirSync(activeWorkersDir)) {
+        if (!f.endsWith('.json')) continue;
+        const fp = path.join(activeWorkersDir, f);
+        try {
+          const info = JSON.parse(fs.readFileSync(fp, 'utf8'));
+          if (!info || !info.pid) { fs.unlinkSync(fp); continue; }
+          process.kill(info.pid, 0);
+          workers.push(info);
+        } catch (_) {
+          try { fs.unlinkSync(fp); } catch (_) { }
+        }
+      }
+    } catch (_) { }
+    return workers;
+  }
+
+  app.get("/api/worker-preview-stream", (req, res) => {
+    if (!process.argv.includes('--arcade-worker')) {
+      return res.status(404).end();
+    }
+    res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=frame');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Connection', 'close');
+
+    const { spawn } = require('child_process');
+    const display = process.env.DISPLAY;
+    const previewFps = String(Math.min(30, Math.max(15, parseInt(loadConfig().targetFps || 60, 10) || 60)));
+    if (display) {
+      const ff = spawn('ffmpeg', [
+        '-loglevel', 'error',
+        '-f', 'x11grab',
+        '-framerate', previewFps,
+        '-video_size', '1280x720',
+        '-i', display,
+        '-f', 'mpjpeg',
+        '-boundary_tag', 'frame',
+        '-q:v', '4',
+        '-'
+      ], { stdio: ['ignore', 'pipe', 'ignore'] });
+
+      let closed = false;
+      const stopFf = () => {
+        if (closed) return;
+        closed = true;
+        try { ff.kill('SIGKILL'); } catch (_) { }
+      };
+      req.on('close', stopFf);
+      res.on('close', stopFf);
+      ff.on('error', () => { if (!closed && !res.headersSent) res.status(500).end(); stopFf(); });
+      ff.stdout.pipe(res);
+      return;
+    }
+
+    let closed = false;
+    req.on('close', () => { closed = true; });
+    (async function pushLoop() {
+      while (!closed) {
+        if (typeof global.captureArcadePreviewJpeg === 'function') {
+          const jpg = await global.captureArcadePreviewJpeg();
+          if (jpg && jpg.length > 0 && !closed) {
+            res.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.length}\r\n\r\n`);
+            res.write(jpg);
+            res.write('\r\n');
+          }
+        }
+        await new Promise(r => setTimeout(r, 16));
+      }
+    })();
+  });
+
+  app.get("/api/worker-preview", async (req, res) => {
+    if (typeof global.captureArcadePreviewJpeg !== 'function') {
+      return res.status(404).end();
+    }
+    const jpg = await global.captureArcadePreviewJpeg();
+    if (!jpg || jpg.length === 0) return res.status(204).end();
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.send(jpg);
+  });
+
+  app.post("/api/arcade/status", adminMiddleware, express.json(), (req, res) => {
+    const b = req.body || {};
+    arcadeError = b.error ? String(b.error) : null;
+    arcadeListed = !!b.listed;
+    res.json({ ok: true });
+  });
+
+  app.get("/api/status", async (req, res) => {
+    const rawWorkers = (!activeGameProc && !process.argv.includes('--arcade-worker')) ? readActiveArcadeWorkers() : [];
+    const workers = await Promise.all(rawWorkers.map(async (w) => {
+      let wsInfo = null;
+      if (w.port) {
+        try {
+          const resp = await fetch(`http://127.0.0.1:${w.port}/api/status`, {
+            signal: AbortSignal.timeout(250)
+          });
+          if (resp.ok) wsInfo = await resp.json();
+        } catch (_) { }
+      }
+      return {
+        pid: w.pid,
+        port: w.port,
+        title: w.title || null,
+        command: w.cmd || null,
+        startedAt: w.startedAt || null,
+        display: w.display || null,
+        audio: w.audio || null,
+        online: wsInfo ? wsInfo.online : false,
+        streaming: wsInfo ? wsInfo.streaming : false,
+        viewers: wsInfo ? (wsInfo.viewers || 0) : 0,
+        controllers: wsInfo ? (wsInfo.controllers || 0) : 0,
+        tunnel: wsInfo ? wsInfo.tunnel : null,
+        tunnelUrl: wsInfo ? wsInfo.tunnelUrl : null,
+        tunnelProvider: wsInfo ? wsInfo.tunnelProvider : null,
+        uptime: wsInfo ? wsInfo.uptime : null,
+        arcadeError: wsInfo ? (wsInfo.arcadeError || null) : null,
+        arcadeListed: wsInfo ? !!wsInfo.arcadeListed : false
+      };
+    }));
+    const worker = workers[0] || null;
     res.json({
-      online: !!hostWS,
-      streaming: hostStreaming,
-      viewers: viewers.size,
-      controllers: controllerViewerCount(),
-      tunnel: tunnelUrl,
-      tunnelUrl: tunnelUrl,
+      online: worker ? worker.online : !!hostWS,
+      streaming: worker ? worker.streaming : hostStreaming,
+      viewers: worker ? worker.viewers : viewers.size,
+      controllers: worker ? worker.controllers : controllerViewerCount(),
+      tunnel: (worker && worker.tunnel) || tunnelUrl,
+      tunnelUrl: (worker && worker.tunnelUrl) || tunnelUrl,
+      tunnelProvider: (worker && worker.tunnelProvider) || loadConfig().tunnelProvider || null,
       version: APP_VERSION,
       uptime: process.uptime(),
-      running: !!activeGameProc,
-      command: activeGameCmd
+      workerUptime: worker ? worker.uptime : null,
+      workerStartedAt: worker ? worker.startedAt : null,
+      workerDisplay: worker ? worker.display : null,
+      workerAudio: worker ? worker.audio : null,
+      arcadeError: worker ? worker.arcadeError : arcadeError,
+      arcadeListed: worker ? worker.arcadeListed : arcadeListed,
+      running: !!activeGameProc || workers.length > 0,
+      command: activeGameCmd || (worker ? worker.command : null),
+      title: worker ? worker.title : null,
+      workerPort: worker ? worker.port : null,
+      workers
     });
   });
 
@@ -1881,6 +2755,11 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     if (mode === 'background') {
       try {
         const proc = spawn('bash', [startArcadeScript, ...scriptArgs], { stdio: 'ignore', detached: true });
+        if (proc.pid) {
+          global.activeArcadeLauncherPids = global.activeArcadeLauncherPids || new Set();
+          global.activeArcadeLauncherPids.add(proc.pid);
+          proc.on('exit', () => global.activeArcadeLauncherPids.delete(proc.pid));
+        }
         proc.unref();
         return res.json({ ok: true, background: true });
       } catch (err) {
@@ -1936,6 +2815,16 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
   });
 
   app.post("/api/force-route", adminMiddleware, express.json(), (req, res) => {
+    if (process.argv.includes('--arcade-worker') && (!req.body.processName || req.body.processName === 'ALL_DESKTOP')) {
+      return res.json({ success: true, skipped: 'arcade-worker-isolated' });
+    }
+    if (viewers.size === 0) {
+      return res.json({ success: true, skipped: 'no-active-viewers' });
+    }
+    const activeVds = virtualDisplayMgr.list().filter((d) => d.active);
+    if (activeVds.length > 0 && activeVds.every((d) => !d.forwardAudio) && (!req.body.processName || req.body.processName === 'ALL_DESKTOP')) {
+      return res.json({ success: true, skipped: 'virtual-display-audio-disabled' });
+    }
     if (!pb) {
       console.warn("[Audio] PatchBay not ready.");
       return res.json({ success: false });
@@ -1948,7 +2837,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
 
   // ── Unified Capture Manager API ───────────────────────────────────────────
   app.get('/api/capture/status', adminMiddleware, (req, res) => {
-    res.json(captureManager.getStatus());
+    res.json({ ...captureManager.getStatus(), directWc: !!captureManager._directWc });
   });
 
   app.post('/api/capture/start', adminMiddleware, express.json(), async (req, res) => {
@@ -1961,7 +2850,27 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
         _gstOfferStr = null;
         _gstIceCandidates = [];
       }
-      const result = await captureManager.start(method, options || {});
+      let resolvedOptions = options || {};
+      const vdIdFromKey = (!resolvedOptions.virtualDisplayId && typeof resolvedOptions.restoreKey === 'string' && resolvedOptions.restoreKey.startsWith('vd:'))
+        ? resolvedOptions.restoreKey.slice(3)
+        : resolvedOptions.virtualDisplayId;
+      if (vdIdFromKey) {
+        const vd = virtualDisplayMgr.get(vdIdFromKey);
+        const conn = virtualDisplayMgr.getConnectionInfo ? virtualDisplayMgr.getConnectionInfo(vdIdFromKey) : null;
+        if (vd) {
+          resolvedOptions = {
+            ...resolvedOptions,
+            width: vd.width || 1920,
+            height: vd.height || 1200,
+            fps: vd.fps || 60,
+            bitrate: Math.max(8000000, Number(resolvedOptions.bitrate) || 0),
+            directWc: true,
+            ...(conn && conn.useVkms ? { useVkms: true } : {}),
+            ...(conn && conn.vncPort ? { vncPort: conn.vncPort, vncPass: conn.vncPass } : {})
+          };
+        }
+      }
+      const result = await captureManager.start(method, resolvedOptions);
       res.json({ ok: true, ...result });
     } catch (e) {
       console.error('[capture] start failed:', e.message);
@@ -1991,6 +2900,22 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
 
     const body = req.body || {};
     if (body.command === 'KILL_ONLY') {
+      const allWorkers = readActiveArcadeWorkers();
+      for (const w of allWorkers) {
+        if (!w.pid || w.pid === process.pid) continue;
+        const matchPort = body.workerPort && Number(body.workerPort) === Number(w.port);
+        const matchTitle = body.presetName && w.title === String(body.presetName);
+        const matchAny = !body.workerPort && !body.presetName;
+        if (matchPort || matchTitle || matchAny) {
+          if (w.gamePid) {
+            try { process.kill(-w.gamePid, 'SIGKILL'); } catch (_) {
+              try { process.kill(w.gamePid, 'SIGKILL'); } catch (_) { }
+            }
+          }
+          try { process.kill(w.pid, 'SIGTERM'); } catch (_) { }
+          try { fs.unlinkSync(path.join(activeWorkersDir, `${w.pid}.json`)); } catch (_) { }
+        }
+      }
       return res.json({ success: true });
     }
 
@@ -2036,7 +2961,8 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
         const t = target.toLowerCase();
         return ALLOWED_GAMES.some(a => t === a || t.startsWith(a + '-')) || t.endsWith('.exe') || t.endsWith('.appimage');
       };
-      if (!allowMatch(baseCmd)) {
+      const isInsideArcadeSandbox = path.resolve(cmd).startsWith(path.resolve(arcadeGamesDir) + path.sep);
+      if (!allowMatch(baseCmd) && !isInsideArcadeSandbox) {
         console.warn(`[security] BLOCKED restart-game: "${cmd}" not in allowlist`);
         return res.status(403).json({ ok: false, reason: 'game not in allowlist' });
       }
@@ -2052,16 +2978,264 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
       // ── CRITICAL AUDIO ROUTING: Force game audio into the virtual sink ──
       const spawnEnv = Object.assign({}, process.env);
       spawnEnv.PULSE_SINK = "NearcadeVirtual";
+      const isArcadeWorker = process.argv.includes('--arcade-worker');
+      const cfgNow = loadConfig();
+      const targetFps = Math.max(15, Math.min(240, parseInt(cfgNow.targetFps || cfgNow.fps || 60, 10) || 60));
+      const gamescopeBin = ['/usr/games/gamescope', '/usr/bin/gamescope'].find(p => fs.existsSync(p)) || null;
+      const gstLaunchBin = ['/usr/bin/gst-launch-1.0', '/usr/local/bin/gst-launch-1.0'].find(p => fs.existsSync(p)) || null;
+      const pwPluginExists = fs.existsSync('/usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstpipewire.so');
+      const useGamescopeHeadless = Boolean(process.env.NEARCADE_GAMESCOPE_HEADLESS === '1' && isArcadeWorker && process.platform === 'linux' && gamescopeBin && gstLaunchBin && pwPluginExists && process.env.DISPLAY);
+
+      if (isArcadeWorker) {
+        delete spawnEnv.WAYLAND_DISPLAY;
+        spawnEnv.XDG_SESSION_TYPE = 'x11';
+        spawnEnv.SDL_VIDEODRIVER = 'x11';
+        spawnEnv.GDK_BACKEND = 'x11';
+        spawnEnv.QT_QPA_PLATFORM = 'xcb';
+        spawnEnv.SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS = '0';
+        spawnEnv.DXVK_FRAME_RATE = String(targetFps);
+        spawnEnv.SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS = '0';
+        spawnEnv.ELECTRON_OZONE_PLATFORM_HINT = 'x11';
+        spawnEnv.SteamNoOverlayUIDrawing = '1';
+        spawnEnv.SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD = '0';
+        spawnEnv.SDL_AUDIODRIVER = 'pulseaudio';
+        spawnEnv.AUDIODEV = 'pulse';
+        spawnEnv.PIPEWIRE_NODE = 'NearcadeVirtual';
+        spawnEnv.PULSE_LATENCY_MSEC = '60';
+        spawnEnv.WINEDEBUG = '-all';
+        if (!useGamescopeHeadless) {
+          // Software Xvfb fallback (when gamescope GPU compositor is unavailable)
+          spawnEnv.PROTON_USE_WINED3D = '1';
+          spawnEnv.vblank_mode = '0';
+          spawnEnv.__GL_SYNC_TO_VBLANK = '0';
+          spawnEnv.LIBGL_DRI3_DISABLE = '1';
+          spawnEnv.MESA_NO_ERROR = '1';
+          spawnEnv.MESA_GLTHREAD = 'true';
+          spawnEnv.LP_NUM_THREADS = String(Math.min(8, Math.max(2, os.cpus().length)));
+          spawnEnv.WINE_FULLSCREEN_FSR = '0';
+        }
+        if (process.platform === 'linux') {
+          const isolateLib = path.join(__dirname, '..', 'sidecar', 'input_backends', 'build', 'Release', 'libnearcade_evdev_isolate.so');
+          if (fs.existsSync(isolateLib)) {
+            spawnEnv.LD_PRELOAD = spawnEnv.LD_PRELOAD ? `${isolateLib}:${spawnEnv.LD_PRELOAD}` : isolateLib;
+          }
+        }
+      }
 
       // ── LIFECYCLE MONITORING: Do NOT detach. Monitor the game and crash if it dies. ──
       activeGameCmd = rawCommand;
-      activeGameProc = spawn(cmd, safeParts, {
-        stdio: 'ignore',
-        env: spawnEnv
+      let finalCmd = cmd;
+      let finalArgs = safeParts;
+      let finalCwd = undefined;
+      let resolvedBinaryForAudio = cmd;
+      if (isArcadeWorker && process.platform === 'linux' && baseCmd === 'steam') {
+        const appMatch = rawCommand.match(/(?:steam:\/\/rungameid\/|-applaunch\s+)(\d+)/i);
+        if (appMatch) {
+          const appId = appMatch[1];
+          const steamRoots = [
+            path.join(os.homedir(), '.local', 'share', 'Steam'),
+            path.join(os.homedir(), '.steam', 'steam'),
+            path.join(os.homedir(), '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam')
+          ];
+          const libDirs = new Set();
+          let primarySteamRoot = null;
+          for (const sr of steamRoots) {
+            if (!fs.existsSync(sr)) continue;
+            if (!primarySteamRoot) primarySteamRoot = sr;
+            const sa = path.join(sr, 'steamapps');
+            if (fs.existsSync(sa)) libDirs.add(sa);
+            const vdfPath = path.join(sa, 'libraryfolders.vdf');
+            if (fs.existsSync(vdfPath)) {
+              try {
+                const vdf = fs.readFileSync(vdfPath, 'utf8');
+                for (const m of vdf.matchAll(/"path"\s+"([^"]+)"/g)) {
+                  const libSa = path.join(m[1], 'steamapps');
+                  if (fs.existsSync(libSa)) libDirs.add(libSa);
+                }
+              } catch (_) { }
+            }
+          }
+          for (const libSa of libDirs) {
+            const acf = path.join(libSa, `appmanifest_${appId}.acf`);
+            if (!fs.existsSync(acf)) continue;
+            const acfTxt = fs.readFileSync(acf, 'utf8');
+            const dirM = acfTxt.match(/"installdir"\s+"([^"]+)"/);
+            if (!dirM) continue;
+            const gameDir = path.join(libSa, 'common', dirM[1]);
+            if (!fs.existsSync(gameDir)) continue;
+            const skipRe = /(crashhandler|crashpad|unitycrash|unins|redist|vc_redist|dxsetup|dotnet|webview)/i;
+            const findGameBin = (dir, depth = 0) => {
+              if (depth > 2) return { linux: null, exe: null };
+              let linux = null, exe = null;
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const fp = path.join(dir, ent.name);
+                if (ent.isDirectory()) {
+                  const sub = findGameBin(fp, depth + 1);
+                  if (!linux && sub.linux) linux = sub.linux;
+                  if (!exe && sub.exe) exe = sub.exe;
+                } else if (!skipRe.test(ent.name)) {
+                  const ln = ent.name.toLowerCase();
+                  if (ln.endsWith('.x86_64') || ln.endsWith('.x86')) { if (!linux) linux = fp; }
+                  else if (ln.endsWith('.exe')) { if (!exe) exe = fp; }
+                  else if (!ln.includes('.')) {
+                    try {
+                      const fd = fs.openSync(fp, 'r');
+                      const hdr = Buffer.alloc(4);
+                      fs.readSync(fd, hdr, 0, 4, 0);
+                      fs.closeSync(fd);
+                      if (hdr[0] === 0x7f && hdr[1] === 0x45 && hdr[2] === 0x4c && hdr[3] === 0x46 && !linux) linux = fp;
+                    } catch (_) { }
+                  }
+                }
+              }
+              return { linux, exe };
+            };
+            const found = findGameBin(gameDir);
+            if (found.linux) {
+              spawnEnv.SteamAppId = appId;
+              spawnEnv.SteamGameId = appId;
+              finalCmd = found.linux;
+              finalArgs = [];
+              finalCwd = path.dirname(found.linux);
+              resolvedBinaryForAudio = path.basename(found.linux);
+              console.log(`[arcade-sandbox] Resolved Steam App ${appId} native binary: ${finalCmd}`);
+            } else if (found.exe && primarySteamRoot) {
+              const protonDir = fs.readdirSync(path.join(primarySteamRoot, 'steamapps', 'common')).find(d => /^Proton/i.test(d));
+              const protonBin = protonDir ? path.join(primarySteamRoot, 'steamapps', 'common', protonDir, 'proton') : null;
+              if (protonBin && fs.existsSync(protonBin)) {
+                spawnEnv.SteamAppId = appId;
+                spawnEnv.SteamGameId = appId;
+                spawnEnv.STEAM_COMPAT_CLIENT_INSTALL_PATH = primarySteamRoot;
+                spawnEnv.STEAM_COMPAT_DATA_PATH = path.join(libSa, 'compatdata', appId);
+                try { fs.mkdirSync(spawnEnv.STEAM_COMPAT_DATA_PATH, { recursive: true }); } catch (_) { }
+                if (!useGamescopeHeadless) {
+                  // Xvfb lacks Vulkan WSI, so DXVK dxgi.dll divides by zero on refresh rate; use WineD3D OpenGL
+                  spawnEnv.PROTON_USE_WINED3D = '1';
+                }
+                finalCmd = protonBin;
+                finalArgs = ['run', found.exe];
+                finalCwd = path.dirname(found.exe);
+                resolvedBinaryForAudio = path.basename(found.exe);
+                console.log(`[arcade-sandbox] Resolved Steam App ${appId} via Proton (${useGamescopeHeadless ? 'DXVK/VKD3D GPU' : 'WineD3D'}): ${found.exe}`);
+              }
+            }
+            break;
+          }
+        }
+      }
+      if (isArcadeWorker && process.platform === 'linux' && fs.existsSync('/usr/bin/bwrap')) {
+        spawnEnv.APPIMAGE_EXTRACT_AND_RUN = '1';
+        const bwrapArgs = ['--dev-bind', '/', '/', '--tmpfs', '/dev/input'];
+        try {
+          for (const entry of fs.readdirSync('/dev/input')) {
+            if (!/^event\d+$/.test(entry) && !/^js\d+$/.test(entry)) continue;
+            const devReal = fs.realpathSync(`/sys/class/input/${entry}/device`);
+            if (devReal.startsWith('/sys/devices/virtual/input/')) {
+              const nameFile = `/sys/class/input/${entry}/device/name`;
+              const devName = fs.existsSync(nameFile) ? fs.readFileSync(nameFile, 'utf8').trim() : '';
+              if (!devName.startsWith('ydotoold') && !devName.startsWith('input-remapper')) {
+                bwrapArgs.push('--dev-bind', `/dev/input/${entry}`, `/dev/input/${entry}`);
+              }
+            }
+          }
+        } catch (_) { }
+        bwrapArgs.push('--', finalCmd, ...finalArgs);
+        finalCmd = '/usr/bin/bwrap';
+        finalArgs = bwrapArgs;
+      }
+      if (useGamescopeHeadless) {
+        const gsArgs = [
+          '--backend', 'headless',
+          '-W', '1280', '-H', '720',
+          '-r', String(targetFps),
+          '--framerate-limit', String(targetFps),
+          '--force-windows-fullscreen',
+          '--', finalCmd, ...finalArgs
+        ];
+        finalCmd = gamescopeBin;
+        finalArgs = gsArgs;
+        console.log(`[arcade-sandbox] Launching GPU-accelerated gamescope headless (${targetFps} fps cap)`);
+      }
+      activeGameProc = spawn(finalCmd, finalArgs, {
+        stdio: useGamescopeHeadless ? ['ignore', 'pipe', 'pipe'] : 'ignore',
+        env: spawnEnv,
+        cwd: finalCwd,
+        detached: isArcadeWorker
       });
+      if (isArcadeWorker && activeGameProc.pid) {
+        global.activeSandboxGamePid = activeGameProc.pid;
+      }
+      if (useGamescopeHeadless && activeGameProc) {
+        let mirrorStarted = false;
+        const startPwMirror = (nodeId) => {
+          if (mirrorStarted || !activeGameProc) return;
+          mirrorStarted = true;
+          console.log(`[arcade-sandbox] Bridging gamescope PipeWire node ${nodeId} -> ${process.env.DISPLAY}`);
+          const gstEnv = Object.assign({}, process.env, {
+            GST_PLUGIN_PATH: '/usr/lib/x86_64-linux-gnu/gstreamer-1.0'
+          });
+          const mirror = spawn(gstLaunchBin, [
+            '-q', 'pipewiresrc', `path=${nodeId}`, 'do-timestamp=true',
+            '!', 'videoconvert',
+            '!', 'ximagesink', 'sync=false'
+          ], { stdio: 'ignore', env: gstEnv, detached: true });
+          if (mirror.pid) global.activeSandboxMirrorPid = mirror.pid;
+          mirror.unref();
+        };
+        const onGsChunk = (buf) => {
+          if (mirrorStarted) return;
+          const m = buf.toString().match(/pipewire:\s+stream available on node ID:\s*(\d+)/i);
+          if (m && m[1]) startPwMirror(m[1]);
+        };
+        if (activeGameProc.stdout) activeGameProc.stdout.on('data', onGsChunk);
+        if (activeGameProc.stderr) activeGameProc.stderr.on('data', onGsChunk);
+
+        // Fallback: gamescope buffers stdout/stderr when piped, so also query PipeWire directly
+        let pwAttempts = 0;
+        const pwPoll = setInterval(() => {
+          if (mirrorStarted || !activeGameProc || ++pwAttempts > 20) {
+            clearInterval(pwPoll);
+            return;
+          }
+          const { exec } = require('child_process');
+          exec('pw-cli list-objects Node 2>/dev/null', (err, out) => {
+            if (err || !out || mirrorStarted) return;
+            const blocks = out.split(/(?=^\s*id\s+\d+,)/m);
+            let latestId = null;
+            for (const blk of blocks) {
+              if (blk.includes('node.name = "gamescope"') && blk.includes('media.class = "Video/Source"')) {
+                const idM = blk.match(/id\s+(\d+),/);
+                if (idM) latestId = idM[1];
+              }
+            }
+            if (latestId) {
+              clearInterval(pwPoll);
+              startPwMirror(latestId);
+            }
+          });
+        }, 500);
+      }
+
+      if (isArcadeWorker) {
+        try {
+          fs.mkdirSync(activeWorkersDir, { recursive: true });
+          fs.writeFileSync(activeWorkerFile, JSON.stringify({
+            pid: process.pid,
+            gamePid: activeGameProc ? activeGameProc.pid : null,
+            port: PORT,
+            title: matchedPreset.name || null,
+            cmd: rawCommand,
+            display: process.env.DISPLAY || ':99',
+            audio: spawnEnv.PULSE_SINK || 'NearcadeVirtual',
+            startedAt: Date.now()
+          }));
+        } catch (e) {
+          console.warn('[server] Failed to write active_arcade_worker.json:', e.message);
+        }
+      }
 
       // Extract the binary name to look for in PipeWire
-      let binaryName = cmd;
+      let binaryName = resolvedBinaryForAudio || cmd;
       if (rawCommand.includes('cs2')) binaryName = 'cs2';
 
       // Wait 4 seconds for the game window and audio engine to open, then route it
@@ -2069,11 +3243,31 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
         routeGameAudio(binaryName);
       }, 4000);
 
+      if (isArcadeWorker && process.platform === 'linux' && process.env.DISPLAY) {
+        const fitGameWindow = () => {
+          const { exec } = require('child_process');
+          exec('xdotool search --onlyvisible --name ".*" 2>/dev/null', { env: process.env }, (err, out) => {
+            if (err || !out) return;
+            for (const wid of out.trim().split(/\s+/)) {
+              if (!wid) continue;
+              exec(`xdotool getwindowname ${wid} 2>/dev/null`, { env: process.env }, (_e2, wname) => {
+                const nm = String(wname || '').trim();
+                if (!nm || /Nearcade/i.test(nm)) return;
+                exec(`xdotool windowmove ${wid} 0 0 windowsize ${wid} 1280 720 2>/dev/null`, { env: process.env });
+              });
+            }
+          });
+        };
+        setTimeout(fitGameWindow, 2200);
+        setTimeout(fitGameWindow, 4500);
+      }
+
       activeGameProc.on('exit', (code) => {
         console.log(`[server] Game process exited with code ${code}.`);
         activeGameProc = null;
         activeGameCmd = null;
-        if (process.argv.includes('--arcade-worker')) {
+        if (isArcadeWorker) {
+          try { fs.unlinkSync(activeWorkerFile); } catch (_) { }
           console.log("[server] Arcade Worker: Game terminated externally. Executing suicide protocol...");
           process.exit(0);
         }
@@ -2086,10 +3280,13 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
 
   app.post("/api/start-tunnel", adminMiddleware, express.json(), async (req, res) => {
     const provider = (req.body && req.body.provider) || "cloudflared";
+    const bypassCustomUrl = !!(req.body && req.body.bypassCustomUrl);
+    const activeProvider = typeof tunnels.getCurrentTunnelProvider === 'function' ? tunnels.getCurrentTunnelProvider() : null;
+    const isSameTunnel = !!tunnelUrl && activeProvider === provider && !!global._tunnelBypassCustomUrl === bypassCustomUrl;
 
-    // Guard: if a tunnel URL is already active, don't start a second one
-    if (tunnelUrl) {
-      console.log(`[tunnel] Rejecting re-start for ${provider} — ${tunnelUrl} is already active`);
+    // Guard: if the exact same provider & mode is already active, keep it rather than churning URLs
+    if (isSameTunnel) {
+      console.log(`[tunnel] Reusing active ${provider} tunnel — ${tunnelUrl}`);
       return res.json({ ok: true, url: tunnelUrl, alreadyRunning: true });
     }
     if (global._tunnelStarting) {
@@ -2103,6 +3300,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     res.json({ ok: true, starting: true });
 
     if (provider === 'p2p' || provider === 'vps-sfu' || provider === 'portforward') {
+      try { tunnels.stopCurrentTunnel(); } catch (_) {}
       return; // Handled entirely by the browser, no local Node tunnel needed
     }
 
@@ -2111,7 +3309,6 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
       ? req.body.vpsHost.trim()
       : (tunnels.readEnv('VPS_HOST') || '').trim();
 
-    const bypassCustomUrl = !!(req.body && req.body.bypassCustomUrl);
     const cfg = loadConfig();
     const normalizeCustomDomain = (raw) => {
       const stripped = String(raw || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
@@ -2121,6 +3318,8 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     const requestedCustomUrl = (!bypassCustomUrl && req.body && req.body.cfToken && req.body.cfToken.domain)
       ? normalizeCustomDomain(req.body.cfToken.domain)
       : '';
+    const vpsOwnsCustomUrl = tunnels.readEnv('USE_VPS') === 'true';
+    const cfCustomUrl = requestedCustomUrl || tunnels.readEnv('CF_CUSTOM_URL') || (!vpsOwnsCustomUrl && cfg && cfg.customUrl ? cfg.customUrl : '');
     const customUrl = requestedCustomUrl || (cfg && cfg.customUrl ? cfg.customUrl : '');
 
     // Let tunnels.startTunnel handle stopping the previous process and returning the result
@@ -2129,7 +3328,8 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
       zrokReservedName: req.body && req.body.zrokReservedName,
       cfToken: req.body && req.body.cfToken,
       bypassCustomUrl,
-      customUrl
+      customUrl,
+      cfCustomUrl
     };
     if (requestedCustomUrl) {
       saveConfig({ customUrl: requestedCustomUrl });
@@ -2618,8 +3818,10 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
       inputDriver.send({ type: 'tournament-mode', enabled: !!hCfgAtConnect.tournamentMode });
       _tournamentMode = !!hCfgAtConnect.tournamentMode;
 
-      // Start audio routing as soon as the host session opens
-      if (_audioWorker) _audioWorker.postMessage({ type: 'route', processName: null });
+      // Start audio routing as soon as the host session opens (unless only a virtual display with forwardAudio=false is active)
+      const activeVdsOnHost = virtualDisplayMgr.list().filter((d) => d.active);
+      const skipVdAudio = activeVdsOnHost.length > 0 && activeVdsOnHost.every((d) => !d.forwardAudio);
+      if (_audioWorker && !skipVdAudio) _audioWorker.postMessage({ type: 'route', processName: null });
       viewers.forEach((_, id) => hostWS.send(JSON.stringify({ type: "viewer-joined", viewerId: id, name: viewerNames.get(id) || id, supportsWebCodecs: viewerWcSupport.get(id) !== false, modalities: viewerModalities.get(id) || ['input', 'video', 'audio'] })));
 
       if (tunnelUrl) ws.send(JSON.stringify({ type: "tunnel-url", url: tunnelUrl }));
@@ -2641,7 +3843,24 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
           }
 
           // Tunnel WebCodecs binary frames from Host -> Node.js Server -> Viewers
-          viewers.forEach(vws => {
+          viewers.forEach((vws, vid) => {
+            const httpRes = viewerWcHttpStreams.get(vid);
+            if (httpRes && !httpRes.writableEnded) {
+              const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+              const isKey = buf.length > 0 && buf[0] === 1;
+              if (!isKey && httpRes.writableLength > 262144) {
+                return;
+              }
+              const hdr = Buffer.allocUnsafe(4);
+              hdr.writeUInt32BE(buf.length, 0);
+              try {
+                httpRes.write(hdr);
+                httpRes.write(buf);
+              } catch (_) {
+                viewerWcHttpStreams.delete(vid);
+              }
+              return;
+            }
             if (vws && vws.readyState === 1) vws.send(raw);
           });
           return;
@@ -3090,7 +4309,8 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
               viewers.set(id, null);
               viewerNames.set(id, String(msg.name || id).slice(0, 48));
               const cfg = loadConfig();
-              const defaultMode = cfg.defaultInputMode || 'gamepad';
+              const isArcadeKbmGp = process.argv.includes('--arcade-worker') && cfg.autoHostControllerAndKbm !== false;
+              const defaultMode = isArcadeKbmGp ? 'kbm_emulated' : (cfg.defaultInputMode || 'gamepad');
               const padId = id + '_0';
               inputPerms.set(padId, {
                 gp: defaultMode !== 'kbm',
@@ -3238,6 +4458,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
 
       // ── VIEWER ───────────────────────────────────────────────────────────────
     } else if (wsPath === "/ws/viewer") {
+      try { if (req.socket && typeof req.socket.setNoDelay === 'function') req.socket.setNoDelay(true); } catch (_) {}
       const clientIp = req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'unknown';
       const hasTunnelHeader = !!req.headers['cf-connecting-ip'] || !!req.headers['x-forwarded-for'];;
       const requirePin = shouldRequirePin(clientIp, hasTunnelHeader);
@@ -3260,8 +4481,13 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
         return;
       }
 
-      if (pinEnabled && requirePin) {
-        const url = new URL("http://localhost" + req.url);
+      const url = new URL("http://localhost" + req.url);
+      const companionToken = url.searchParams.get('deviceToken') || '';
+      const pairedCompanion = companionToken ? authenticateCompanionToken(companionToken) : null;
+
+      if (pairedCompanion) {
+        console.log(`[viewer] paired companion "${pairedCompanion.name}" (${pairedCompanion.deviceId}) bypassing PIN/password gate`);
+      } else if (pinEnabled && requirePin) {
         if (global.obsDirectEnabled && url.searchParams.get('obs') === 'true') {
           console.log(`[viewer] bypassing PIN check due to OBS Direct Mode`);
         } else {
@@ -3293,7 +4519,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
       // Only run when there is NO active pin gate, BUT only if pin is actually enabled.
       // If the user explicitly disabled the PIN in the UI (pinEnabled = false),
       // they intend for the stream to be fully open, so we must also bypass the persistent session password.
-      if (pinEnabled && sessionPassword && !requirePin) {
+      if (!pairedCompanion && pinEnabled && sessionPassword && !requirePin) {
         const provided = url.searchParams.get('password') || url.searchParams.get('pin') || '';
         if (provided !== sessionPassword) {
           try { ws.send(JSON.stringify({ type: 'session-password-required', reason: 'Session password incorrect.' })); } catch { }
@@ -3413,8 +4639,11 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
               viewers.set(id, ws);
               viewerNames.set(id, defaultName);
 
-              const startKb = !!global.hybridInputActive;
-              inputPerms.set(id + '_0', { gp: true, kb: startKb, slot: null });
+              const isArcadeKbmGp = process.argv.includes('--arcade-worker') && loadConfig().autoHostControllerAndKbm !== false;
+              const compBoundDisp = (pairedCompanion && pairedCompanion.boundDisplayId) ? virtualDisplayMgr.get(pairedCompanion.boundDisplayId) : null;
+              const allowCompanionMouse = !!pairedCompanion && (!compBoundDisp || compBoundDisp.allowInput !== false);
+              const startKb = !!global.hybridInputActive || isArcadeKbmGp || allowCompanionMouse;
+              inputPerms.set(id + '_0', { gp: true, kb: startKb, mouse: allowCompanionMouse, slot: null, mode: isArcadeKbmGp ? 'kbm_emulated' : undefined });
 
               console.log("[viewer]", id, "(" + defaultName + ") authenticated (" + viewers.size + " total)");
 
@@ -3427,8 +4656,8 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
               // Now send your-id so the viewer knows its assigned ID.
               const vToken = require('crypto').randomBytes(16).toString('hex');
               viewerTokens.set(id, vToken);
-              ws.send(JSON.stringify({ type: "your-id", viewerId: id, name: defaultName, inputToken: vToken }));
-              ws.send(JSON.stringify({ type: "input-state", gp: true, kb: startKb, mode: startKb ? 'hybrid' : 'gamepad' }));
+              ws.send(JSON.stringify({ type: "your-id", viewerId: id, name: defaultName, inputToken: vToken, allowDesktopMouse: allowCompanionMouse }));
+              ws.send(JSON.stringify({ type: "input-state", gp: true, kb: startKb, allowDesktopMouse: allowCompanionMouse, mode: startKb ? 'hybrid' : 'gamepad' }));
 
               // Replay messages buffered during the auth handshake (the onopen
               // 'join') so the host offer is sent immediately — no extra
@@ -3542,7 +4771,11 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
             } else if (_lastWcConfig) {
               // Replay WebCodecs configuration state for late joiners
               ws.send(JSON.stringify({ type: 'host-stream-ready' }));
-              try { ws.send(_lastWcConfig); } catch (_) {}
+              try {
+                ws.send(_lastWcConfig);
+                if (_lastWcKeyframe) ws.send(_lastWcKeyframe);
+                if (typeof captureManager.requestDirectKeyframe === 'function') captureManager.requestDirectKeyframe();
+              } catch (_) {}
             }
 
             // ctrl-settings and host-stream-ready for non-GStreamer mode
@@ -3735,6 +4968,26 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
             return;
           }
 
+          if (msg.type === "desktop-mouse" || msg.type === "desktop-stylus" || msg.type === "desktop-touch") {
+            const perms = inputPerms.get(id + '_0') || { gp: true, kb: false, mouse: false };
+            if ((perms.kb || perms.mouse) && !perms.locked) {
+              if (msg.type === "desktop-mouse" && typeof inputDriver.sendDesktopMouse === 'function') {
+                inputDriver.sendDesktopMouse(msg);
+              } else {
+                if (typeof virtualDisplayMgr.ensureInputBound === 'function') virtualDisplayMgr.ensureInputBound();
+                const bounds = (typeof virtualDisplayMgr.isInputBoundToOutput === 'function' && virtualDisplayMgr.isInputBoundToOutput())
+                  ? null
+                  : (virtualDisplayMgr.getActiveDisplayBounds ? virtualDisplayMgr.getActiveDisplayBounds() : null);
+                if (msg.type === "desktop-stylus" && typeof inputDriver.sendDesktopStylus === 'function') {
+                  inputDriver.sendDesktopStylus(msg, bounds);
+                } else if (msg.type === "desktop-touch" && typeof inputDriver.sendDesktopTouch === 'function') {
+                  inputDriver.sendDesktopTouch(msg, bounds);
+                }
+              }
+            }
+            return;
+          }
+
           if (msg.type === "gamepad" || msg.type === "keyboard") {
             if (msg.type === "keyboard") msg.type = "kbm";
 
@@ -3879,6 +5132,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
 
       // ── DEDICATED INPUT CHANNEL ───────────────────────────────────────────────
     } else if (wsPath === "/ws/input") {
+      try { if (req.socket && typeof req.socket.setNoDelay === 'function') req.socket.setNoDelay(true); } catch (_) {}
       const clientIp = req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'unknown';
       const hasTunnelHeader = !!req.headers['cf-connecting-ip'] || !!req.headers['x-forwarded-for'];
       const requirePin = shouldRequirePin(clientIp, hasTunnelHeader);
@@ -3929,6 +5183,27 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
               toUinput(normalizeGamepadMsg(msg));
               if (seq > 0 && seq % 10 === 0) {
                 try { ws.send(JSON.stringify({ type: 'input-ack', seq: _inputSeq })); } catch (_) { }
+              }
+              return;
+            }
+
+            if (msg.type === "desktop-mouse" || msg.type === "desktop-stylus" || msg.type === "desktop-touch") {
+              if (!myId) return;
+              const perms = inputPerms.get(msg.pad_id) || inputPerms.get(myId + '_0') || { gp: true, kb: false, mouse: false };
+              if ((perms.kb || perms.mouse) && !perms.locked) {
+                if (msg.type === "desktop-mouse" && typeof inputDriver.sendDesktopMouse === 'function') {
+                  inputDriver.sendDesktopMouse(msg);
+                } else {
+                  if (typeof virtualDisplayMgr.ensureInputBound === 'function') virtualDisplayMgr.ensureInputBound();
+                  const bounds = (typeof virtualDisplayMgr.isInputBoundToOutput === 'function' && virtualDisplayMgr.isInputBoundToOutput())
+                    ? null
+                    : (virtualDisplayMgr.getActiveDisplayBounds ? virtualDisplayMgr.getActiveDisplayBounds() : null);
+                  if (msg.type === "desktop-stylus" && typeof inputDriver.sendDesktopStylus === 'function') {
+                    inputDriver.sendDesktopStylus(msg, bounds);
+                  } else if (msg.type === "desktop-touch" && typeof inputDriver.sendDesktopTouch === 'function') {
+                    inputDriver.sendDesktopTouch(msg, bounds);
+                  }
+                }
               }
               return;
             }
@@ -4010,16 +5285,21 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     } else if (cfg.neverAsk && cfg.tunnelProvider === 'portforward') {
       console.log("  ~ Tunnel: port forward mode (saved).");
     } else if (cfg.neverAsk && cfg.tunnelProvider) {
-      const provider = cfg.tunnelProvider;
+      const gtIdx = process.argv.indexOf('--game-tunnel');
+      const cliTunnel = (gtIdx !== -1 && process.argv[gtIdx + 1]) ? String(process.argv[gtIdx + 1]).trim() : '';
+      const provider = (cliTunnel && cliTunnel !== 'default') ? cliTunnel : cfg.tunnelProvider;
 
-      console.log("  ~ Tunnel: using saved provider '" + provider + "'");
+      console.log("  ~ Tunnel: using " + (cliTunnel ? `auto-host override '${provider}'` : `saved provider '${provider}'`));
       if (hostWS && hostWS.readyState === 1) hostWS.send(JSON.stringify({ type: "tunnel-starting", provider }));
 
       global._tunnelStarting = true;
       try {
+        const vpsOwnsCustomUrl = tunnels.readEnv('USE_VPS') === 'true';
+        const isAutoOverride = !!(cliTunnel && cliTunnel !== 'default' && cliTunnel !== cfg.tunnelProvider);
         const tunnelOptions = {
-          bypassCustomUrl: !!cfg.bypassCustomUrl,
-          customUrl: cfg.customUrl || '',
+          bypassCustomUrl: isAutoOverride || !!cfg.bypassCustomUrl,
+          customUrl: isAutoOverride ? '' : (cfg.customUrl || ''),
+          cfCustomUrl: isAutoOverride ? '' : (tunnels.readEnv('CF_CUSTOM_URL') || (!vpsOwnsCustomUrl && cfg.customUrl ? cfg.customUrl : '')),
           vpsHost: cfg.vpsHost || process.env.VPS_HOST || ''
         };
         const tun = await tunnels.startTunnel(PORT, provider, tunnelOptions);
@@ -4130,6 +5410,55 @@ main();
 function cleanup(isElectron = false) {
   if (_cleanupDone) return;
   _cleanupDone = true;
+  try { virtualDisplayMgr.stopAll(); } catch (_) { }
+
+  if (process.argv.includes('--arcade-worker') && typeof dataDir === 'string') {
+    if (global.activeSandboxMirrorPid) {
+      try { process.kill(-global.activeSandboxMirrorPid, 'SIGKILL'); } catch (_) {
+        try { process.kill(global.activeSandboxMirrorPid, 'SIGKILL'); } catch (_) { }
+      }
+      global.activeSandboxMirrorPid = null;
+    }
+    if (global.activeSandboxGamePid) {
+      try { process.kill(-global.activeSandboxGamePid, 'SIGKILL'); } catch (_) {
+        try { process.kill(global.activeSandboxGamePid, 'SIGKILL'); } catch (_) { }
+      }
+      global.activeSandboxGamePid = null;
+    }
+    try { fs.unlinkSync(path.join(dataDir, 'active_arcade_workers', `${process.pid}.json`)); } catch (_) { }
+  } else {
+    if (global.activeArcadeLauncherPids) {
+      for (const pid of global.activeArcadeLauncherPids) {
+        try { process.kill(-pid, 'SIGKILL'); } catch (_) {
+          try { process.kill(pid, 'SIGKILL'); } catch (_) { }
+        }
+      }
+      global.activeArcadeLauncherPids.clear();
+    }
+    if (typeof dataDir === 'string') {
+      const wDir = path.join(dataDir, 'active_arcade_workers');
+      try {
+        if (fs.existsSync(wDir)) {
+          for (const f of fs.readdirSync(wDir)) {
+            if (!f.endsWith('.json')) continue;
+            const wf = path.join(wDir, f);
+            try {
+              const info = JSON.parse(fs.readFileSync(wf, 'utf8'));
+              if (info && info.gamePid) {
+                try { process.kill(-info.gamePid, 'SIGKILL'); } catch (_) {
+                  try { process.kill(info.gamePid, 'SIGKILL'); } catch (_) { }
+                }
+              }
+              if (info && info.pid && info.pid !== process.pid) {
+                try { process.kill(info.pid, 'SIGKILL'); } catch (_) { }
+              }
+            } catch (_) { }
+            try { fs.unlinkSync(wf); } catch (_) { }
+          }
+        }
+      } catch (_) { }
+    }
+  }
 
   console.log('\n[server] Shutting down — running cleanup...');
 
@@ -4157,15 +5486,15 @@ function cleanup(isElectron = false) {
   if (_audioWorker) {
     try {
       _audioWorker.postMessage({ type: 'destroy' });
-      // Give it 800ms to run pactl teardown asynchronously, then force-terminate
-      setTimeout(() => { try { _audioWorker && _audioWorker.terminate(); } catch (_) { } }, 800);
+      // Give it a brief window to run pactl teardown asynchronously, then force-terminate
+      setTimeout(() => { try { _audioWorker && _audioWorker.terminate(); } catch (_) { } }, 150);
     } catch (_) { }
   }
 
   // Arcade heartbeat worker: clean shutdown
   if (_arcadeWorker) {
     try { _arcadeWorker.postMessage({ type: 'stop' }); } catch (_) { }
-    setTimeout(() => { try { _arcadeWorker && _arcadeWorker.terminate(); } catch (_) { } }, 500);
+    setTimeout(() => { try { _arcadeWorker && _arcadeWorker.terminate(); } catch (_) { } }, 100);
   }
 
   tunnels.stopCurrentTunnel();
@@ -4245,7 +5574,7 @@ function cleanup(isElectron = false) {
   if (!isElectron) {
     setTimeout(() => {
       process.exit(0);
-    }, 800);
+    }, 150);
   }
 }
 

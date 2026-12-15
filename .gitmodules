@@ -7,3 +7,6 @@
 [submodule "packages/open-remote-play"]
 	path = tools/open-remote-play
 	url = https://github.com/TheRealFame/OpenRemotePlay.git
+[submodule "tools/always-online-stun"]
+	path = tools/always-online-stun
+	url = https://github.com/pradt2/always-online-stun.git

@@ -70,3 +70,13 @@ logs/
 src/sidecar/capture/gst-nearcade/target/
 tools/nearcade-turn/target/
 .tmp-wine
+
+# Android Gradle & local build outputs
+packaging/android/.gradle/
+packaging/android/build/
+packaging/android/app/build/
+packaging/android/local.properties
+
+# Native C/node-gyp build artifacts
+src/sidecar/input_backends/build/
+src/sidecar/capture/drm_tiles_capture

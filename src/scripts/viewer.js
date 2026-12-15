@@ -61,6 +61,62 @@ var gpPolling = false;
 
 let _bwProfile = localStorage.getItem('ns_bw_profile') || 'auto';
 
+// ── Paired Companion Virtual Display Auto-Session & Wake Lock ────────────
+(async function initCompanionVirtualDisplaySession() {
+    const params = new URLSearchParams(window.location.search);
+    const urlToken = params.get('deviceToken');
+    if (urlToken) {
+        try { localStorage.setItem('ns_device_token', urlToken); } catch (_) {}
+        try {
+            params.delete('deviceToken');
+            const cleanQs = params.toString();
+            const cleanUrl = window.location.pathname + (cleanQs ? '?' + cleanQs : '') + window.location.hash;
+            window.history.replaceState({}, '', cleanUrl);
+        } catch (_) {}
+    }
+    const token = localStorage.getItem('ns_device_token');
+    if (!token || (!params.get('virtualDisplay') && !params.get('companion'))) return;
+
+    try {
+        const hostQ = params.get('host');
+        const apiBase = (hostQ && hostQ.includes('://')) ? hostQ.replace(/\/$/, '') : '';
+        const res = await fetch(`${apiBase}/api/companions/session`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        const data = await res.json();
+        if (!data || !data.ok) {
+            console.warn('[VirtualDisplay] Companion auth rejected:', data && data.error);
+            return;
+        }
+        window._boundVirtualDisplay = data.boundDisplay || null;
+        if (window.AndroidClipboard) {
+            try { window.AndroidClipboard.setImmersive(true); } catch (_) {}
+            try { window.AndroidClipboard.setOrientation('landscape'); } catch (_) {}
+        }
+        if ('wakeLock' in navigator) {
+            const acquire = () => navigator.wakeLock.request('screen').catch(() => {});
+            acquire();
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') acquire();
+            });
+        }
+        // Skip PIN/password prompt for paired companion / virtual display sessions
+        pinRequired = false;
+        const pinWrap = document.getElementById('pinWrap');
+        if (pinWrap) pinWrap.style.display = 'none';
+        const nameInput = document.getElementById('nameInput');
+        if (nameInput && !nameInput.value.trim()) {
+            nameInput.value = data.name || 'Companion';
+        }
+        const pinScreen = document.getElementById('pinScreen');
+        if (pinScreen && !pinScreen.classList.contains('gone') && typeof window.submitPin === 'function') {
+            window.submitPin();
+        }
+    } catch (e) {
+        console.warn('[VirtualDisplay] Session check failed:', e);
+    }
+})();
+
 function setBandwidthProfile(key) {
     if (!BW_PROFILES[key]) return;
     _bwProfile = key;
@@ -214,6 +270,34 @@ let viewerReconnectAttempts = 0;
 // peer-to-peer local server, this route doesn't exist and will silently fail (404),
 // which is perfectly fine. If we are on the VPS, it connects and instantly checks state.
 const urlParamsGlobal = new URLSearchParams(window.location.search);
+const _isMonitorPreview = urlParamsGlobal.has('monitor');
+if (_isMonitorPreview) {
+    window._disableNativeGamepads = true;
+    const _monStyle = document.createElement('style');
+    _monStyle.textContent = `
+        #pinScreen, #immersiveBtn, #gpPrompt, #topbar, #hud, #topBar, #controls, #touchControls, #voiceOverlay, #chatPanel, #overlay, #standbyBar, #playerList, #bottomBar, #toastContainer, .hdr, header { display: none !important; }
+        html, body { background: #000 !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
+        video, canvas { width: 100vw !important; height: 100vh !important; object-fit: contain !important; background: #000 !important; }
+    `;
+    document.head.appendChild(_monStyle);
+    window.addEventListener('DOMContentLoaded', () => {
+        document.getElementById('pinScreen')?.classList.add('gone');
+        document.getElementById('immersiveBtn')?.classList.add('gone');
+        document.querySelectorAll('video, audio').forEach(el => { el.muted = true; el.volume = 0; });
+        const _monRetry = setInterval(() => {
+            if (_autoJoinedVps || ws) { clearInterval(_monRetry); return; }
+            fetch('/api/session-password-status').then(r => r.json()).then(d => {
+                if (d && d.required === false && !_autoJoinedVps && !ws) {
+                    _autoJoinedVps = true;
+                    pinRequired = false;
+                    document.getElementById('pinScreen')?.classList.add('gone');
+                    submitPin();
+                    clearInterval(_monRetry);
+                }
+            }).catch(() => { });
+        }, 1000);
+    });
+}
 let _orpParam = urlParamsGlobal.get('orp');
 if (_orpParam && _orpParam.startsWith('web+orp://')) {
     // Intercept and rewrite ORP URI link (web+orp://host:port/pin)
@@ -315,7 +399,12 @@ function _showTunnelApprovalNotice() {
 
 async function safeApiJson(url, fallback) {
     try {
-        const r = await fetch(url, {
+        let targetUrl = url;
+        const _h = new URLSearchParams(window.location.search).get('host');
+        if (typeof targetUrl === 'string' && targetUrl.startsWith('/api/') && _h && _h.includes('://')) {
+            targetUrl = _h.replace(/\/$/, '') + targetUrl;
+        }
+        const r = await fetch(targetUrl, {
             headers: {
                 'skip_zrok_interstitial': 'true',
                 'ngrok-skip-browser-warning': 'true',
@@ -326,10 +415,15 @@ async function safeApiJson(url, fallback) {
         const ct = r.headers.get('content-type') || '';
         if (!ct.includes('application/json')) {
             try {
-                const text = await r.text();
-                if (text && (text.includes('zrok') || text.includes('interstitial') || text.includes('cloudflare') || text.includes('ngrok') || text.includes('Proceed') || text.includes('reminder') || text.includes('Visit Share'))) {
-                    window._tunnelInterstitialDetected = true;
-                    if (window._joinAttempted) _showTunnelApprovalNotice();
+                const parsedHost = new URL(targetUrl, window.location.origin).hostname;
+                const isLocalOrLan = parsedHost === 'localhost' || parsedHost === '127.0.0.1' || parsedHost === '::1' || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(parsedHost);
+                const isCompanion = new URLSearchParams(window.location.search).has('companion') || new URLSearchParams(window.location.search).has('virtualDisplay');
+                if (!isLocalOrLan && !isCompanion) {
+                    const text = await r.text();
+                    if (text && (text.includes('zrok') || text.includes('interstitial') || text.includes('cloudflare') || text.includes('ngrok') || text.includes('Proceed') || text.includes('reminder') || text.includes('Visit Share'))) {
+                        window._tunnelInterstitialDetected = true;
+                        if (window._joinAttempted) _showTunnelApprovalNotice();
+                    }
                 }
             } catch (_) {}
             return fallback;
@@ -393,6 +487,15 @@ function recoverWebCodecsDecoder() {
     if (typeof setStatus === 'function') setStatus('Reconnecting…');
     // Stop viewer connection watchdog on decoder recovery
     _stopViewerConnectionWatchdog();
+    if (window._lastWcDecoderConfig && !window._wcRecovering) {
+        window._wcRecovering = true;
+        setTimeout(() => {
+            window._wcRecovering = false;
+            if (!wcDecoder && window._lastWcDecoderConfig) {
+                initWebCodecsViewer(window._lastWcDecoderConfig);
+            }
+        }, 150);
+    }
 }
 let sysAudioCtx = null;
 let nextAudioTime = 0;
@@ -428,7 +531,7 @@ if (nameInputEl) {
 }
 
 (function checkSecureContext() {
-    if (typeof VideoDecoder === 'undefined' || !window.isSecureContext) {
+    if (!window.isSecureContext) {
         const renderWarning = () => {
             const pinCard = document.querySelector('.pin-card');
             if (!pinCard) return;
@@ -436,7 +539,7 @@ if (nameInputEl) {
             const warnDiv = document.createElement('div');
             warnDiv.style = "background:rgba(255,50,50,0.1); border:1px solid rgba(255,50,50,0.3); color:#ddd; padding:12px; margin-bottom:20px; border-radius:12px; font-size:13px; text-align:center; line-height:1.3;";
             warnDiv.innerHTML = `
-                <div style="color:#ff6b6b;font-weight:bold;margin-bottom:4px;font-size:14px;">⚠️ Insecure Connection Detected</div>
+                <div style="color:#ff6b6b;font-weight:bold;margin-bottom:4px;font-size:14px;">Insecure Connection Detected</div>
                 <div style="margin-bottom:0;color:#aaa;">Hardware decoding disabled. Expect a black screen.</div>
                 
                 <div id="secureTunnelHint" style="display:none;margin-top:12px;">
@@ -449,9 +552,10 @@ if (nameInputEl) {
             const hostUrl = urlParamsGlobal.get('host') || '';
             safeApiJson(hostUrl + '/api/info', {}).then(info => {
                 if (info && info.tunnelUrl) {
+                    const targetUrl = new URL(info.tunnelUrl);
+                    if (targetUrl.origin === window.location.origin) return;
                     document.getElementById('secureTunnelHint').style.display = 'block';
                     document.getElementById('tunnelSwitchBtn').onclick = () => {
-                        const targetUrl = new URL(info.tunnelUrl);
                         const currentUrl = new URL(window.location.href);
                         currentUrl.searchParams.forEach((value, key) => targetUrl.searchParams.set(key, value));
                         window.location.href = targetUrl.toString();
@@ -466,6 +570,26 @@ if (nameInputEl) {
             document.addEventListener('DOMContentLoaded', renderWarning);
         }
     }
+})();
+
+(function checkMobileFirefox() {
+    const ua = navigator.userAgent || '';
+    const isMobileFirefox = (/Firefox|FxiOS/i.test(ua)) && (/Android|Mobile|iPhone|iPad|iPod/i.test(ua));
+    if (!isMobileFirefox) return;
+    const renderNotice = () => {
+        const pinCard = document.querySelector('.pin-card');
+        if (!pinCard || document.getElementById('mobileFirefoxWarn')) return;
+        const warnDiv = document.createElement('div');
+        warnDiv.id = 'mobileFirefoxWarn';
+        warnDiv.style = "background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); color:#ddd; padding:12px; margin-bottom:16px; border-radius:12px; font-size:13px; text-align:center; line-height:1.35;";
+        warnDiv.innerHTML = `
+            <div style="color:#fbbf24;font-weight:bold;margin-bottom:4px;font-size:14px;">Firefox Mobile Notice</div>
+            <div style="color:#cbd5e1;">Firefox Mobile doesn't support WebCodecs hardware decoding, so this stream will fall back to standard WebRTC. For lower latency, use Chrome or Edge.</div>
+        `;
+        pinCard.insertBefore(warnDiv, pinCard.firstChild);
+    };
+    if (document.readyState !== 'loading') renderNotice();
+    else document.addEventListener('DOMContentLoaded', renderNotice);
 })();
 
 // -- PRE-JOIN HOST INFO --
@@ -515,8 +639,9 @@ let vadIsTalking = false;
 // video track is still received (for timing / signalling parity) but is
 // immediately muted and never shown.
 const _wcFlag = new URLSearchParams(location.search).get('wc');
-const USE_WEBCODECS = _wcFlag === '1' || _wcFlag === '2';
-const CUSTOM_WEBCODECS = _wcFlag === '2';
+const _hasWebCodecs = typeof VideoDecoder !== 'undefined';
+const USE_WEBCODECS = (_wcFlag === '1' || _wcFlag === '2') && _hasWebCodecs;
+const CUSTOM_WEBCODECS = _wcFlag === '2' && _hasWebCodecs;
 
 let wcDecoder = null;
 // Pre-wire to the canvas already in index.html so initWebCodecsViewer never
@@ -1771,6 +1896,7 @@ const tvRemoteKeys = { up: false, down: false, left: false, right: false };
 let tvRemoteVx = 0, tvRemoteVy = 0;
 
 document.addEventListener('keydown', e => { 
+    if (_isMonitorPreview) return; 
     if (window.currentInputMode === 'tvremote') {
         let handled = true;
         if (e.key === 'ArrowUp') tvRemoteKeys.up = true;
@@ -2021,7 +2147,7 @@ window.openSidebarFromHint = function() {
 })();
 
 const isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-if (isMobileDevice || urlParamsGlobal.has('portrait')) {
+if ((isMobileDevice || urlParamsGlobal.has('portrait')) && !urlParamsGlobal.has('virtualDisplay') && !urlParamsGlobal.has('companion')) {
     touchMode = true;
     document.addEventListener('DOMContentLoaded', () => {
         document.body.classList.add('touch-active');
@@ -2936,7 +3062,10 @@ function connectInputWS() {
 
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const pinParam = enteredPin ? `?pin=${encodeURIComponent(enteredPin)}` : '';
-    inputWs = new WebSocket(proto + '://' + location.host + '/ws/input' + pinParam);
+    const wsUrl = proto + '://' + location.host + '/ws/input' + pinParam;
+    inputWs = (typeof window.createNearcadeWebSocket === 'function')
+        ? window.createNearcadeWebSocket(wsUrl)
+        : new WebSocket(wsUrl);
 
     inputWs.onopen = () => {
         console.log('[Input] Dedicated 250Hz Fast Lane connected.');
@@ -3100,6 +3229,10 @@ async function connect() {
         if (enteredPassword) wsUrl += (wsUrl.includes('?') ? '&' : '?') + `password=${encodeURIComponent(enteredPassword)}`;
         const compAuth = urlParamsGlobal.get('companionAuth');
         if (compAuth) wsUrl += (wsUrl.includes('?') ? '&' : '?') + `companionAuth=${encodeURIComponent(compAuth)}`;
+        const compToken = localStorage.getItem('ns_device_token');
+        if (compToken && (urlParamsGlobal.get('virtualDisplay') || urlParamsGlobal.get('companion'))) {
+            wsUrl += (wsUrl.includes('?') ? '&' : '?') + `deviceToken=${encodeURIComponent(compToken)}`;
+        }
         const sig = new Signaling();
         let _sigOnOpen, _sigOnMessage, _sigOnClose, _sigOnError;
         ws = {
@@ -3133,6 +3266,39 @@ async function connect() {
         sig.on('error', (d) => { if (_sigOnError) _sigOnError(d || {}); });
 
         sig.on('binary', (data) => { if (_sigOnMessage) _sigOnMessage({ data }); });
+        window._startAndroidWcHttpStream = async function (viewerId) {
+            if (window._androidWcStreamActive) return;
+            window._androidWcStreamActive = true;
+            const tok = localStorage.getItem('ns_device_token') || '';
+            const base = (hostParam && hostParam.includes('://')) ? hostParam.replace(/\/$/, '') : '';
+            const url = `${base}/api/wc-stream/${encodeURIComponent(viewerId)}?deviceToken=${encodeURIComponent(tok)}`;
+            try {
+                const resp = await fetch(url);
+                if (!resp.ok || !resp.body) { window._androidWcStreamActive = false; return; }
+                const reader = resp.body.getReader();
+                let carry = new Uint8Array(0);
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done || !value) break;
+                    const merged = new Uint8Array(carry.length + value.length);
+                    merged.set(carry, 0);
+                    merged.set(value, carry.length);
+                    let off = 0;
+                    while (off + 4 <= merged.length) {
+                        const len = (merged[off] << 24 | merged[off + 1] << 16 | merged[off + 2] << 8 | merged[off + 3]) >>> 0;
+                        if (off + 4 + len > merged.length) break;
+                        const pkt = merged.slice(off + 4, off + 4 + len);
+                        off += 4 + len;
+                        if (_sigOnMessage) _sigOnMessage({ data: pkt.buffer });
+                    }
+                    carry = merged.slice(off);
+                }
+            } catch (err) {
+                console.warn('[WebCodecs HTTP] stream ended:', err);
+            } finally {
+                window._androidWcStreamActive = false;
+            }
+        };
         sig.on('*', (type, msg) => {
             if (_sigOnMessage && !{connected:1,disconnected:1,error:1,binary:1}[type])
                 _sigOnMessage({ data: JSON.stringify(msg) });
@@ -3181,9 +3347,9 @@ async function connect() {
         if (existing) existing.style.borderColor = '#fff';
     }
     function sendJoinToWS() {
-        const liveName = (document.getElementById('nameInput')?.value || myName || '').trim();
+        const liveName = _isMonitorPreview ? 'Monitor' : (document.getElementById('nameInput')?.value || myName || '').trim();
         const isControllerOnly = urlParamsGlobal.has('controller_only') || urlParamsGlobal.has('gamepad_only');
-        const modalities = isControllerOnly ? ['input'] : ['input', 'video', 'audio'];
+        const modalities = _isMonitorPreview ? ['video'] : (isControllerOnly ? ['input'] : ['input', 'video', 'audio']);
         ws.send(JSON.stringify({
             type: 'join', viewerId: myId, name: liveName, pin: enteredPin,
             viewerRegion, clientVersion: CLIENT_VERSION, platform: viewerPlatform,
@@ -3231,6 +3397,80 @@ async function connect() {
             const byteLen = e.data.byteLength;
             if (byteLen > 9) {
                 const firstByte = new Uint8Array(e.data, 0, 1)[0];
+                if (firstByte === 2 && window._wcTilesMode && (window._wcTilesGl || window._wcTilesCtx) && byteLen >= 3) {
+                    const q = window._wcTileQueue || (window._wcTileQueue = []);
+                    q.push({ data: new Uint8Array(e.data), tRecv: performance.now() });
+                    if (q.length > 6) {
+                        q.length = 0;
+                        if (typeof requestKeyframeFromHost === 'function') requestKeyframeFromHost();
+                        return;
+                    }
+                    if (!window._wcTileDraining) {
+                        window._wcTileDraining = true;
+                        (async () => {
+                            try {
+                                while (window._wcTileQueue && window._wcTileQueue.length > 0) {
+                                    const pkt = window._wcTileQueue.shift();
+                                    const arr = pkt.data;
+                                    const bl = arr.byteLength;
+                                    if (bl < 3) continue;
+                                    const view = new DataView(arr.buffer, arr.byteOffset, bl);
+                                    const numRects = view.getUint16(1, false);
+                                    let off = 3;
+                                    const items = [];
+                                    for (let r = 0; r < numRects && off + 12 <= bl; r++) {
+                                        const rx = view.getUint16(off, false);
+                                        const ry = view.getUint16(off + 2, false);
+                                        const rw = view.getUint16(off + 4, false);
+                                        const rh = view.getUint16(off + 6, false);
+                                        const jlen = view.getUint32(off + 8, false);
+                                        off += 12;
+                                        if (off + jlen > bl) break;
+                                        const slice = arr.subarray(off, off + jlen);
+                                        off += jlen;
+                                        const bmp = await createImageBitmap(new Blob([slice], { type: 'image/jpeg' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+                                        items.push({ bmp, rx, ry, rw, rh });
+                                    }
+                                    if (items.length === 0) continue;
+                                    if (window._wcTilesGl && window._wcTilesTex) {
+                                        const gl = window._wcTilesGl;
+                                        gl.activeTexture(gl.TEXTURE0);
+                                        gl.bindTexture(gl.TEXTURE_2D, window._wcTilesTex);
+                                        for (const it of items) {
+                                            gl.texSubImage2D(gl.TEXTURE_2D, 0, it.rx, it.ry, gl.RGBA, gl.UNSIGNED_BYTE, it.bmp);
+                                            it.bmp.close();
+                                        }
+                                        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                                    } else {
+                                        const ctx2d = window._wcTilesCtx;
+                                        for (const it of items) {
+                                            ctx2d.drawImage(it.bmp, it.rx, it.ry, it.rw, it.rh);
+                                            it.bmp.close();
+                                        }
+                                    }
+                                    _markViewerFrameReceived();
+                                    if (window._trackViewerFrame) window._trackViewerFrame();
+                                    const _ov = document.getElementById('overlay');
+                                    if (_ov && !_ov.classList.contains('gone')) {
+                                        if (typeof showOverlay === 'function') showOverlay(false);
+                                        if (typeof setStatus === 'function') setStatus('Live', true);
+                                        if (spinner) spinner.style.display = 'none';
+                                    }
+                                    try { if (window._wcNetStats) window._wcNetStats.dec++; } catch (_) {}
+                                    try {
+                                        const vs = window._wcViewStats || (window._wcViewStats = { n: 0, sum: 0, max: 0 });
+                                        const l = performance.now() - pkt.tRecv;
+                                        if (l >= 0 && l < 10000) { vs.n++; vs.sum += l; if (l > vs.max) vs.max = l; }
+                                    } catch (_) {}
+                                }
+                            } catch (_) {
+                            } finally {
+                                window._wcTileDraining = false;
+                            }
+                        })();
+                    }
+                    return;
+                }
                 if (firstByte === 0 || firstByte === 1) {
                     window._wcDataSeen = true;
                     // WebCodecs video chunk: [isKey(1)] [timestamp(8)] [payload...]
@@ -3376,6 +3616,8 @@ async function connect() {
                 return;
             }
             _nsHostConnected = true;
+            window._isGenuineNearcadeHost = true;
+            window._tunnelInterstitialDetected = false;
             window._nsHostConnected = true; document.body.setAttribute('data-connected', 'true');
             updateAndroidImmersive(true);
             window.sessionEndedByHost = false; // Reset session ended state
@@ -3573,6 +3815,10 @@ async function connect() {
             if (typeof window.showVoiceOverlay === 'function') window.showVoiceOverlay();
             myId = msg.viewerId;
             if (msg.inputToken) myInputToken = msg.inputToken;
+            if (msg.allowDesktopMouse !== undefined) window._allowDesktopMouse = !!msg.allowDesktopMouse;
+            if (ws && ws._sig && ws._sig.ws && ws._sig.ws._isAndroidWS && typeof window._startAndroidWcHttpStream === 'function') {
+                window._startAndroidWcHttpStream(myId);
+            }
             sessionStorage.setItem('ns_viewer_id', myId);
             const nameEl = document.querySelector('#talkingMe .talking-name');
             if (nameEl) nameEl.textContent = myName + ' (You)';
@@ -3592,6 +3838,8 @@ async function connect() {
         }
         if (msg.type === 'host-stream-ready') {
             _nsHostConnected = true;
+            window._isGenuineNearcadeHost = true;
+            window._tunnelInterstitialDetected = false;
             window._nsHostConnected = true; document.body.setAttribute('data-connected', 'true');
             updateAndroidImmersive(true);
             showSidebarHint();
@@ -3898,6 +4146,7 @@ async function connect() {
         if (msg.type === 'input-state') {
             // hybrid mode = gamepad + kbm both active
             kbEnabled = !!msg.kb || msg.mode === 'hybrid';
+            if (msg.allowDesktopMouse !== undefined) window._allowDesktopMouse = !!msg.allowDesktopMouse;
             if (!kbEnabled && document.pointerLockElement) document.exitPointerLock();
             const hint = document.getElementById('kbmHint');
             if (hint) hint.style.display = kbEnabled ? 'inline' : 'none';
@@ -4007,7 +4256,7 @@ async function connect() {
                 ];
                 const isTunnelDomain = window._tunnelInterstitialDetected ||
                     _tunnelSuffixes.some(d => _host === d || _host.endsWith('.' + d));
-                if (isTunnelDomain && typeof _showTunnelApprovalNotice === 'function') {
+                if (isTunnelDomain && !window._isGenuineNearcadeHost && typeof _showTunnelApprovalNotice === 'function') {
                     _showTunnelApprovalNotice();
                 }
 
@@ -4083,9 +4332,7 @@ async function connect() {
                             pinRequired = false;
                             const wrap = document.getElementById('pinWrap');
                             if (wrap) wrap.style.display = 'none';
-                            // Clear input and auto-submit
                             document.getElementById('pinInput').value = '';
-                            submitPin();
                         }
                     }).catch(() => {});
                 }, 2000);
@@ -4375,7 +4622,8 @@ function _renderAutocomplete(inp, known, type) {
 }
 
 function _hideAutocompleteDropdown() { const dd = document.getElementById('mentionDD'); if (dd) dd.style.display = 'none'; _mentionData.idx = -1; }
-document.addEventListener('keydown', e => {
+document.addEventListener('keydown', e => { 
+    if (_isMonitorPreview) return;
     const dd = document.getElementById('mentionDD');
     if (dd && dd.style.display !== 'none') {
         if (e.key === 'ArrowDown') { e.preventDefault(); _mentionData.idx = Math.min(_mentionData.idx + 1, _mentionData.items.length - 1); const items = dd.querySelectorAll('.m-item'); items.forEach((el,i)=>el.style.cssText=i===_mentionData.idx?'padding:4px 8px;cursor:pointer;border-radius:4px;font-size:13px;background:var(--accent-dim);color:var(--accent);':'padding:4px 8px;cursor:pointer;border-radius:4px;font-size:13px;color:var(--text);'); return; }
@@ -4468,7 +4716,7 @@ window.reconnectSession = function reconnectSession() {
     viewerReconnectAttempts = 0;
     const overlay = document.getElementById('overlay');
     if (overlay) overlay.classList.add('gone');
-    if (!pinRequired) {
+    if (!pinRequired && window._joinAttempted) {
         document.getElementById('pinScreen')?.classList.add('gone');
     }
     setStatus('Reconnecting...');
@@ -4478,7 +4726,7 @@ window.reconnectSession = function reconnectSession() {
 document.addEventListener('visibilitychange', () => { 
     if (document.visibilityState === 'visible') {
         acquireWakeLock();
-        if (!pinRequired) {
+        if (!pinRequired && window._joinAttempted) {
             document.getElementById('pinScreen')?.classList.add('gone');
         }
         // Check if connection was severed while backgrounded
@@ -5050,6 +5298,10 @@ function _startViewerConnectionWatchdog() {
     _viewerConnWatchdogInterval = setInterval(() => {
         if (!wcDecoder || wcDecoder.state !== 'configured') return;
         
+        if (window._wcTilesMode && typeof ws !== 'undefined' && ws && ws.readyState === 1) {
+            _viewerConnectionStallCount = 0;
+            return;
+        }
         const elapsed = performance.now() - _lastViewerFrameReceived;
         if (elapsed > VIEWER_CONNECTION_STALL_TIMEOUT) {
             _viewerConnectionStallCount++;
@@ -5087,6 +5339,7 @@ function _startViewerConnectionWatchdog() {
  
 function _markViewerFrameReceived() {
     _lastViewerFrameReceived = performance.now();
+    if (window._nsAntiBurnInWake) window._nsAntiBurnInWake();
 }
 
 function _stopViewerConnectionWatchdog() {
@@ -5147,97 +5400,96 @@ function _reportWcHealth(type, data) {
 let _pendingWcFrame = null;
 let _wcRenderLoopId = null;
 
+function _renderWcFrame(frame) {
+    if (!frame) return;
+    if (wcCanvas.width !== frame.codedWidth || wcCanvas.height !== frame.codedHeight) {
+        wcCanvas.width = frame.codedWidth;
+        wcCanvas.height = frame.codedHeight;
+        if (_wcWebGPUContext && _wcWebGPUDevice) {
+            _wcWebGPUContext.configure({ device: _wcWebGPUDevice, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: 'opaque' });
+        } else if (wcCtx && wcGlTexture) {
+            const glOpts = { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: false, desynchronized: true };
+            wcCtx = wcCanvas.getContext('webgl2', glOpts) ||
+                    wcCanvas.getContext('webgl', glOpts);
+            if (wcCtx) wcCtx.viewport(0, 0, wcCanvas.width, wcCanvas.height);
+        }
+    }
+
+    _markViewerFrameReceived();
+
+    let handledByUpscaler = false;
+    if (_gpuUpscalerInstance && window._gpuCanvas) {
+        const gpuC = window._gpuCanvas;
+        if (gpuC.width !== frame.codedWidth || gpuC.height !== frame.codedHeight) {
+            _updateUpscaleCanvasSize(frame.codedWidth, frame.codedHeight);
+            gpuC.width  = upscalerCanvas ? upscalerCanvas.width  : frame.codedWidth;
+            gpuC.height = upscalerCanvas ? upscalerCanvas.height : frame.codedHeight;
+        }
+        gpuC.style.display = 'block';
+        wcCanvas.style.opacity = '0';
+        _gpuUpscalerInstance.setMode(_upscaleMode > 0 ? _upscaleMode : 1);
+        _gpuUpscalerInstance.uploadAndDraw(frame);
+        handledByUpscaler = true;
+    } else if (_upscaleMode > 0 && _webglSupported && window.upscalerInstance && upscalerCanvas) {
+        _updateUpscaleCanvasSize(frame.codedWidth, frame.codedHeight);
+        upscalerCanvas.style.display = 'block';
+        wcCanvas.style.opacity = '0';
+        window.upscalerInstance.uploadAndDraw(frame);
+        handledByUpscaler = true;
+    } else {
+        if (upscalerCanvas) upscalerCanvas.style.display = 'none';
+        wcCanvas.style.opacity = '1';
+    }
+
+    if (!handledByUpscaler) {
+        if (_webgpuSupported && _wcWebGPUContext) {
+            const bg = _wcWebGPUDevice.createBindGroup({
+                layout: _wcWebGPUPipeline.getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: _wcWebGPUSampler },
+                    { binding: 1, resource: _wcWebGPUDevice.importExternalTexture({ source: frame }) }
+                ]
+            });
+            const encoder = _wcWebGPUDevice.createCommandEncoder();
+            const pass = encoder.beginRenderPass({
+                colorAttachments: [{
+                    view: _wcWebGPUContext.getCurrentTexture().createView(),
+                    clearValue: {r:0, g:0, b:0, a:1},
+                    loadOp: 'clear', storeOp: 'store'
+                }]
+            });
+            pass.setPipeline(_wcWebGPUPipeline);
+            pass.setBindGroup(0, bg);
+            pass.draw(4);
+            pass.end();
+            _wcWebGPUDevice.queue.submit([encoder.finish()]);
+        } else if (wcCtx && wcGlTexture) {
+            if (_applyUpscaleFilter && (_lastAppliedUpscale === null || document.body.classList.contains('pixel-mode') !== (_upscaleMode === 2))) {
+                _applyUpscaleFilter();
+            }
+            wcCtx.activeTexture(wcCtx.TEXTURE0);
+            wcCtx.bindTexture(wcCtx.TEXTURE_2D, wcGlTexture);
+            wcCtx.texImage2D(wcCtx.TEXTURE_2D, 0, wcCtx.RGBA, wcCtx.RGBA, wcCtx.UNSIGNED_BYTE, frame);
+            wcCtx.drawArrays(wcCtx.TRIANGLE_STRIP, 0, 4);
+        } else if (wcCtx) {
+            wcCtx.drawImage(frame, 0, 0, wcCanvas.width, wcCanvas.height);
+        }
+    }
+    frame.close();
+    if (window._trackViewerFrame) window._trackViewerFrame();
+}
+
 function _wcRenderLoop() {
     if (!wcDecoder) {
         _wcRenderLoopId = null;
         if (_pendingWcFrame) { _pendingWcFrame.close(); _pendingWcFrame = null; }
         return;
     }
-    
-    _wcRenderLoopId = requestAnimationFrame(_wcRenderLoop);
-    
+    _wcRenderLoopId = null;
     if (_pendingWcFrame) {
         const frame = _pendingWcFrame;
         _pendingWcFrame = null;
-        
-        // BUG 2/5 FIX: Use hardware codedWidth, and re-acquire the context after resize!
-        if (wcCanvas.width !== frame.codedWidth || wcCanvas.height !== frame.codedHeight) {
-            wcCanvas.width = frame.codedWidth;
-            wcCanvas.height = frame.codedHeight;
-            if (_wcWebGPUContext && _wcWebGPUDevice) {
-                _wcWebGPUContext.configure({ device: _wcWebGPUDevice, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: 'opaque' });
-            } else if (wcCtx && wcGlTexture) {
-                wcCtx = wcCanvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true }) || 
-                        wcCanvas.getContext('webgl', { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true });
-                if (wcCtx) wcCtx.viewport(0, 0, wcCanvas.width, wcCanvas.height);
-            }
-        }
-        
-        // Mark frame received for connection watchdog
-        _markViewerFrameReceived();
-
-        let handledByUpscaler = false;
-        // GPU path (WebGPU) — highest priority
-        if (_gpuUpscalerInstance && window._gpuCanvas) {
-            const gpuC = window._gpuCanvas;
-            if (gpuC.width !== frame.codedWidth || gpuC.height !== frame.codedHeight) {
-                _updateUpscaleCanvasSize(frame.codedWidth, frame.codedHeight);
-                gpuC.width  = upscalerCanvas ? upscalerCanvas.width  : frame.codedWidth;
-                gpuC.height = upscalerCanvas ? upscalerCanvas.height : frame.codedHeight;
-            }
-            gpuC.style.display = 'block';
-            wcCanvas.style.opacity = '0';
-            _gpuUpscalerInstance.setMode(_upscaleMode > 0 ? _upscaleMode : 1);
-            _gpuUpscalerInstance.uploadAndDraw(frame);
-            handledByUpscaler = true;
-        // WebGL fallback path
-        } else if (_upscaleMode > 0 && _webglSupported && window.upscalerInstance && upscalerCanvas) {
-            _updateUpscaleCanvasSize(frame.codedWidth, frame.codedHeight);
-            upscalerCanvas.style.display = 'block';
-            wcCanvas.style.opacity = '0';
-            window.upscalerInstance.uploadAndDraw(frame);
-            handledByUpscaler = true;
-        } else {
-            if (upscalerCanvas) upscalerCanvas.style.display = 'none';
-            wcCanvas.style.opacity = '1';
-        }
-        
-        if (!handledByUpscaler) {
-            if (_webgpuSupported && _wcWebGPUContext) {
-                const bg = _wcWebGPUDevice.createBindGroup({
-                    layout: _wcWebGPUPipeline.getBindGroupLayout(0),
-                    entries: [
-                        { binding: 0, resource: _wcWebGPUSampler },
-                        { binding: 1, resource: _wcWebGPUDevice.importExternalTexture({ source: frame }) }
-                    ]
-                });
-                const encoder = _wcWebGPUDevice.createCommandEncoder();
-                const pass = encoder.beginRenderPass({
-                    colorAttachments: [{
-                        view: _wcWebGPUContext.getCurrentTexture().createView(),
-                        clearValue: {r:0, g:0, b:0, a:1},
-                        loadOp: 'clear', storeOp: 'store'
-                    }]
-                });
-                pass.setPipeline(_wcWebGPUPipeline);
-                pass.setBindGroup(0, bg);
-                pass.draw(4);
-                pass.end();
-                _wcWebGPUDevice.queue.submit([encoder.finish()]);
-            } else if (wcCtx && wcGlTexture) {
-                if (_applyUpscaleFilter && (_lastAppliedUpscale === null || document.body.classList.contains('pixel-mode') !== (_upscaleMode === 2))) {
-                    _applyUpscaleFilter();
-                }
-                wcCtx.activeTexture(wcCtx.TEXTURE0);
-                wcCtx.bindTexture(wcCtx.TEXTURE_2D, wcGlTexture);
-                wcCtx.texImage2D(wcCtx.TEXTURE_2D, 0, wcCtx.RGBA, wcCtx.RGBA, wcCtx.UNSIGNED_BYTE, frame);
-                wcCtx.drawArrays(wcCtx.TRIANGLE_STRIP, 0, 4);
-            } else if (wcCtx) {
-                wcCtx.drawImage(frame, 0, 0, wcCanvas.width, wcCanvas.height);
-            }
-        }
-        frame.close();
-        if (window._trackViewerFrame) window._trackViewerFrame();
+        _renderWcFrame(frame);
     }
 }
 
@@ -5246,7 +5498,55 @@ async function initWebCodecsViewer(config) {
         console.warn('[WebCodecs] VideoDecoder API is not available. Hardware decoding disabled.');
         return;
     }
+    window._lastWcDecoderConfig = config;
     window._wcDataSeen = true;
+
+    if (config.codec === 'tiles-jpeg') {
+        window._wcTilesMode = true;
+        window._wcViewerInitialized = true;
+        window._lastWcViewerConfig = config;
+        wcCanvas = document.getElementById('webcodecs-canvas');
+        if (!wcCanvas) return;
+        wcCanvas.width = config.codedWidth || 1280;
+        wcCanvas.height = config.codedHeight || 800;
+        wcCanvas.style.display = 'block';
+        wcCanvas.style.opacity = '1';
+        wcCanvas.style.maxWidth = '100%';
+        wcCanvas.style.maxHeight = '100%';
+        if (video) video.style.display = 'none';
+        if (!window._wcTilesGl && !window._wcTilesCtx) {
+            const glOpts = { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: false, desynchronized: true };
+            const gl = wcCanvas.getContext('webgl2', glOpts) || wcCanvas.getContext('webgl', glOpts);
+            if (gl && typeof _setupWebGL === 'function') {
+                const tex = _setupWebGL(gl);
+                gl.bindTexture(gl.TEXTURE_2D, tex);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, wcCanvas.width, wcCanvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+                gl.viewport(0, 0, wcCanvas.width, wcCanvas.height);
+                window._wcTilesGl = gl;
+                window._wcTilesTex = tex;
+            } else {
+                window._wcTilesCtx = wcCanvas.getContext('2d', { alpha: false });
+            }
+        } else if (window._wcTilesGl && window._wcTilesTex) {
+            const gl = window._wcTilesGl;
+            gl.bindTexture(gl.TEXTURE_2D, window._wcTilesTex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, wcCanvas.width, wcCanvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            gl.viewport(0, 0, wcCanvas.width, wcCanvas.height);
+        }
+        window._wcTileQueue = [];
+        window._wcTileDraining = false;
+        if (typeof showOverlay === 'function') showOverlay(false);
+        if (typeof setStatus === 'function') setStatus('Live', true);
+        updateAndroidImmersive(true);
+        showSidebarHint();
+        if (spinner) spinner.style.display = 'none';
+        if (typeof _swapOverlayEl !== 'undefined' && _swapOverlayEl) _swapOverlayEl.style.display = 'none';
+        const overlay = document.getElementById('overlay');
+        if (overlay) overlay.style.backgroundColor = '';
+        console.log(`[Tiles] 2D desynchronized canvas ready (${wcCanvas.width}x${wcCanvas.height})`);
+        return;
+    }
+    window._wcTilesMode = false;
 
     // Re-init gate: the host re-sends this same config on every keyframe
     // request, so ignore exact duplicates. But DO rebuild when the decoder is
@@ -5329,18 +5629,17 @@ async function initWebCodecsViewer(config) {
         }
 
         if (!_webgpuSupported) {
-            if (CUSTOM_WEBCODECS) {
-                wcCtx = wcCanvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true });
-                if (!wcCtx) wcCtx = wcCanvas.getContext('webgl', { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true });
-            }
+            const glOpts = { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: false, desynchronized: true };
+            wcCtx = wcCanvas.getContext('webgl2', glOpts);
+            if (!wcCtx) wcCtx = wcCanvas.getContext('webgl', glOpts);
             if (wcCtx) {
                 _webglSupported = true;
                 wcGlTexture = _setupWebGL(wcCtx);
             } else {
                 _webglSupported = false;
-                wcCtx = wcCanvas.getContext('2d', { alpha: false });
+                wcCtx = wcCanvas.getContext('2d', { alpha: false, desynchronized: true });
             }
-            console.log('[WebGL] Fallback rendering pipeline initialized.');
+            console.log('[WebGL] Rendering pipeline initialized:', _webglSupported ? 'WebGL' : '2D');
         }
     }
 
@@ -5377,8 +5676,6 @@ async function initWebCodecsViewer(config) {
 
     wcDecoder = new VideoDecoder({
         output: (frame) => {
-            if (_pendingWcFrame) _pendingWcFrame.close();
-            _pendingWcFrame = frame;
             window._wcDropStreak = 0; // decoding keeps up — clear backpressure streak
             window._wcConsecutiveErrors = 0; // a clean frame clears the error streak
             try { if (window._wcNetStats) window._wcNetStats.dec++; } catch (_) {}
@@ -5392,6 +5689,8 @@ async function initWebCodecsViewer(config) {
                     window._wcRecvTimes.delete(frame.timestamp);
                 }
             } catch (_) {}
+            if (_pendingWcFrame) _pendingWcFrame.close();
+            _pendingWcFrame = frame;
             if (!_wcRenderLoopId) _wcRenderLoopId = requestAnimationFrame(_wcRenderLoop);
 
             if (_wcFirstFrame) {
@@ -5411,15 +5710,24 @@ async function initWebCodecsViewer(config) {
         },
         error: (e) => {
             console.error('[WebCodecs] Decoder Error:', e);
+            if (!window._wcPreferSoftware && window._lastWcDecoderConfig && !String(window._lastWcDecoderConfig.codec || '').startsWith('avc1')) {
+                window._wcPreferSoftware = true;
+                console.warn('[WebCodecs] Retrying decoder with prefer-software fallback...');
+            }
             recoverWebCodecsDecoder();
         }
     });
 
+    const isAndroidUa = /Android/i.test(navigator.userAgent);
+    const isAvc = String(config.codec || '').startsWith('avc1');
+    const useLowLat = !isAndroidUa || isAvc;
     const decoderConfig = {
         codec: config.codec,
         codedWidth: config.codedWidth,
         codedHeight: config.codedHeight,
-        optimizeForLatency: true
+        ...(window._wcPreferSoftware && !isAvc
+            ? { hardwareAcceleration: 'prefer-software' }
+            : (isAvc && isAndroidUa ? { hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true } : (useLowLat ? { optimizeForLatency: true } : {})))
     };
 
     if (config.description) decoderConfig.description = new Uint8Array(config.description);
@@ -6370,3 +6678,355 @@ window.handleNativeDataChannel = (channel) => {
         window._fastLaneChannel = channel;
     }
 };
+
+// ── PER-DEVICE ANTI-BURN-IN PROTECTION (OLED) ───────────────────────────────
+(function initAntiBurnInProtection() {
+    if (localStorage.getItem('ns_anti_burn_in') !== '1') return;
+    const ORBIT = [[0,0],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1]];
+    let step = 0;
+    let lastActivityMs = performance.now();
+    let isDimmed = false;
+
+    const getSurface = () => document.getElementById('video-container') || document.getElementById('webcodecs-canvas') || document.getElementById('video');
+    const wake = () => {
+        lastActivityMs = performance.now();
+        if (isDimmed) {
+            isDimmed = false;
+            const el = getSurface();
+            if (el) el.style.filter = '';
+        }
+    };
+
+    const origMark = typeof _markViewerFrameReceived === 'function' ? _markViewerFrameReceived : null;
+    if (origMark) {
+        window._nsAntiBurnInWake = wake;
+    }
+    ['pointerdown', 'pointermove', 'keydown', 'touchstart'].forEach((ev) => {
+        window.addEventListener(ev, wake, { passive: true });
+    });
+
+    setInterval(() => {
+        if (localStorage.getItem('ns_anti_burn_in') !== '1') return;
+        const el = getSurface();
+        if (!el) return;
+        step = (step + 1) % ORBIT.length;
+        const [ox, oy] = ORBIT[step];
+        el.style.transform = `translate(${ox}px, ${oy}px)`;
+        if (!isDimmed && (performance.now() - lastActivityMs) > 180000) {
+            isDimmed = true;
+            el.style.filter = 'brightness(0.35)';
+        }
+    }, 30000);
+})();
+
+// ── VIRTUAL DISPLAY DESKTOP MOUSE & TOUCH-POINTER + USB AUTO-TAKEOVER ────────
+(function initVirtualDisplayPointerAndUsbTakeover() {
+    const qp = new URLSearchParams(window.location.search);
+    const isCompanionSession = qp.has('virtualDisplay') || qp.has('companion');
+
+    function _sendDesktopMouse(payload) {
+        const msg = JSON.stringify(Object.assign({ type: 'desktop-mouse', pad_id: myId ? (myId + '_0') : '' }, payload));
+        if (typeof inputWs !== 'undefined' && inputWs && inputWs.readyState === 1) {
+            inputWs.send(msg);
+            return;
+        }
+        if (typeof ws !== 'undefined' && ws && ws.readyState === 1) {
+            ws.send(msg);
+        }
+    }
+
+    function _isDesktopMouseActive() {
+        if (typeof touchMode !== 'undefined' && touchMode) return false;
+        return !!(window._allowDesktopMouse || isCompanionSession);
+    }
+
+    function _isStreamSurface(target) {
+        if (!target) return false;
+        return target === wcCanvas || target === video || target === frameCanvas ||
+               target.id === 'webcodecs-canvas' || target.id === 'video' || target.id === 'frameCanvas' ||
+               target.id === 'videoContainer';
+    }
+
+    const activeTouches = new Map();
+    const touchSlots = new Map();
+    let penActive = false;
+    let lastMouseX = null, lastMouseY = null;
+    let tapStartTime = 0, tapMoved = false, twoFingerStartY = null, twoFingerTap = false;
+
+    function _sendDesktopPacket(type, payload) {
+        const msg = JSON.stringify(Object.assign({ type, pad_id: myId ? (myId + '_0') : '' }, payload));
+        if (typeof inputWs !== 'undefined' && inputWs && inputWs.readyState === 1) {
+            inputWs.send(msg);
+            return;
+        }
+        if (typeof ws !== 'undefined' && ws && ws.readyState === 1) {
+            ws.send(msg);
+        }
+    }
+
+    function _getNormCoords(e) {
+        const surf = (wcCanvas && wcCanvas.clientWidth > 0) ? wcCanvas : ((video && video.clientWidth > 0) ? video : e.target);
+        const r = surf.getBoundingClientRect();
+        const u = r.width > 0 ? Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) : 0;
+        const v = r.height > 0 ? Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) : 0;
+        return { u, v };
+    }
+
+    function _isDirectTouchMode() {
+        return localStorage.getItem('ns_vd_touch_mode') !== 'trackpad';
+    }
+
+    function _allocTouchSlot(pointerId) {
+        if (touchSlots.has(pointerId)) return touchSlots.get(pointerId);
+        const used = new Set(touchSlots.values());
+        for (let s = 0; s < 10; s++) {
+            if (!used.has(s)) {
+                touchSlots.set(pointerId, s);
+                return s;
+            }
+        }
+        return 0;
+    }
+
+    document.addEventListener('pointerdown', (e) => {
+        if (!_isDesktopMouseActive() || !_isStreamSurface(e.target)) return;
+        if (e.pointerType === 'pen') {
+            e.preventDefault();
+            penActive = true;
+            const { u, v } = _getNormCoords(e);
+            _sendDesktopPacket('desktop-stylus', {
+                inRange: true,
+                down: true,
+                barrel: !!(e.buttons & 2),
+                eraser: !!(e.buttons & 32),
+                u, v,
+                pressure: e.pressure > 0 ? e.pressure : 0.5,
+                tiltX: e.tiltX || 0,
+                tiltY: e.tiltY || 0
+            });
+            return;
+        }
+        if (e.pointerType === 'mouse') {
+            lastMouseX = e.clientX;
+            lastMouseY = e.clientY;
+            _sendDesktopMouse({ action: 'btn', button: e.button, down: 1 });
+            return;
+        }
+        if (e.pointerType === 'touch') {
+            e.preventDefault();
+            if (_isDirectTouchMode()) {
+                const slot = _allocTouchSlot(e.pointerId);
+                const { u, v } = _getNormCoords(e);
+                _sendDesktopPacket('desktop-touch', { slot, mode: 1, u, v });
+                return;
+            }
+            activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY });
+            if (activeTouches.size === 1) {
+                tapStartTime = performance.now();
+                tapMoved = false;
+                twoFingerTap = false;
+            } else if (activeTouches.size === 2) {
+                twoFingerTap = true;
+                const pts = Array.from(activeTouches.values());
+                twoFingerStartY = (pts[0].y + pts[1].y) / 2;
+            }
+        }
+    }, { passive: false });
+
+    document.addEventListener('pointermove', (e) => {
+        if (!_isDesktopMouseActive()) return;
+        if (e.pointerType === 'pen') {
+            if (!_isStreamSurface(e.target) && !penActive) return;
+            e.preventDefault();
+            penActive = true;
+            const { u, v } = _getNormCoords(e);
+            const isDown = !!(e.buttons & 1) || (e.pressure > 0);
+            _sendDesktopPacket('desktop-stylus', {
+                inRange: true,
+                down: isDown,
+                barrel: !!(e.buttons & 2),
+                eraser: !!(e.buttons & 32),
+                u, v,
+                pressure: isDown ? (e.pressure > 0 ? e.pressure : 0.5) : 0,
+                tiltX: e.tiltX || 0,
+                tiltY: e.tiltY || 0
+            });
+            return;
+        }
+        if (e.pointerType === 'mouse') {
+            if (document.pointerLockElement) return;
+            if (!_isStreamSurface(e.target) && lastMouseX === null) return;
+            if (lastMouseX !== null && lastMouseY !== null) {
+                const dx = e.clientX - lastMouseX;
+                const dy = e.clientY - lastMouseY;
+                if (dx !== 0 || dy !== 0) _sendDesktopMouse({ action: 'move', dx, dy });
+            }
+            lastMouseX = e.clientX;
+            lastMouseY = e.clientY;
+            return;
+        }
+        if (e.pointerType === 'touch') {
+            if (_isDirectTouchMode() && touchSlots.has(e.pointerId)) {
+                e.preventDefault();
+                const slot = touchSlots.get(e.pointerId);
+                const { u, v } = _getNormCoords(e);
+                _sendDesktopPacket('desktop-touch', { slot, mode: 2, u, v });
+                return;
+            }
+            if (activeTouches.has(e.pointerId)) {
+                e.preventDefault();
+                const prev = activeTouches.get(e.pointerId);
+                const dx = e.clientX - prev.x;
+                const dy = e.clientY - prev.y;
+                prev.x = e.clientX;
+                prev.y = e.clientY;
+                if (Math.hypot(e.clientX - prev.startX, e.clientY - prev.startY) > 8) {
+                    tapMoved = true;
+                    twoFingerTap = false;
+                }
+                if (activeTouches.size === 1) {
+                    const bounds = (wcCanvas && wcCanvas.clientWidth > 0 ? wcCanvas : e.target).getBoundingClientRect();
+                    const scaleX = (wcCanvas && wcCanvas.width > 0 && bounds.width > 0) ? (wcCanvas.width / bounds.width) : 1;
+                    const scaleY = (wcCanvas && wcCanvas.height > 0 && bounds.height > 0) ? (wcCanvas.height / bounds.height) : 1;
+                    const mdx = Math.round(dx * scaleX);
+                    const mdy = Math.round(dy * scaleY);
+                    if (mdx !== 0 || mdy !== 0) _sendDesktopMouse({ action: 'move', dx: mdx, dy: mdy });
+                } else if (activeTouches.size === 2) {
+                    const pts = Array.from(activeTouches.values());
+                    const midY = (pts[0].y + pts[1].y) / 2;
+                    if (twoFingerStartY !== null) {
+                        const sdy = Math.round((midY - twoFingerStartY) * 4);
+                        if (Math.abs(sdy) >= 120) {
+                            _sendDesktopMouse({ action: 'wheel', dy: sdy, dx: 0 });
+                            twoFingerStartY = midY;
+                        }
+                    }
+                }
+            }
+        }
+    }, { passive: false });
+
+    function _onPointerUpOrCancel(e) {
+        if (e.pointerType === 'pen') {
+            if (!_isDesktopMouseActive() || !penActive) return;
+            const { u, v } = _getNormCoords(e);
+            const stillInRange = e.type === 'pointerup';
+            if (!stillInRange) penActive = false;
+            _sendDesktopPacket('desktop-stylus', {
+                inRange: stillInRange,
+                down: false,
+                barrel: false,
+                eraser: false,
+                u, v,
+                pressure: 0,
+                tiltX: e.tiltX || 0,
+                tiltY: e.tiltY || 0
+            });
+            return;
+        }
+        if (e.pointerType === 'mouse') {
+            if (_isDesktopMouseActive() && (lastMouseX !== null || _isStreamSurface(e.target))) {
+                _sendDesktopMouse({ action: 'btn', button: e.button, down: 0 });
+            }
+            return;
+        }
+        if (e.pointerType === 'touch') {
+            if (touchSlots.has(e.pointerId)) {
+                const slot = touchSlots.get(e.pointerId);
+                touchSlots.delete(e.pointerId);
+                if (_isDesktopMouseActive()) {
+                    const { u, v } = _getNormCoords(e);
+                    _sendDesktopPacket('desktop-touch', { slot, mode: 0, u, v });
+                }
+                return;
+            }
+            if (activeTouches.has(e.pointerId)) {
+                activeTouches.delete(e.pointerId);
+                if (!_isDesktopMouseActive()) return;
+                if (activeTouches.size === 0) {
+                    const elapsed = performance.now() - tapStartTime;
+                    if (twoFingerTap && elapsed < 350) {
+                        _sendDesktopMouse({ action: 'btn', button: 2, down: 1 });
+                        setTimeout(() => _sendDesktopMouse({ action: 'btn', button: 2, down: 0 }), 25);
+                    } else if (!tapMoved && elapsed < 250) {
+                        _sendDesktopMouse({ action: 'btn', button: 0, down: 1 });
+                        setTimeout(() => _sendDesktopMouse({ action: 'btn', button: 0, down: 0 }), 25);
+                    }
+                    twoFingerStartY = null;
+                    twoFingerTap = false;
+                }
+            }
+        }
+    }
+    document.addEventListener('pointerup', _onPointerUpOrCancel);
+    document.addEventListener('pointercancel', _onPointerUpOrCancel);
+    document.addEventListener('pointerout', (e) => {
+        if (e.pointerType === 'pen' && penActive && _isStreamSurface(e.target)) {
+            penActive = false;
+            const { u, v } = _getNormCoords(e);
+            _sendDesktopPacket('desktop-stylus', { inRange: false, down: false, barrel: false, eraser: false, u, v, pressure: 0, tiltX: 0, tiltY: 0 });
+        }
+    });
+
+    document.addEventListener('wheel', (e) => {
+        if (!_isDesktopMouseActive() || !_isStreamSurface(e.target)) return;
+        e.preventDefault();
+        _sendDesktopMouse({ action: 'wheel', dy: e.deltaY > 0 ? -120 : 120, dx: 0 });
+    }, { passive: false });
+
+    document.addEventListener('contextmenu', (e) => {
+        if (_isDesktopMouseActive() && _isStreamSurface(e.target)) e.preventDefault();
+    });
+
+    // Companion Auto-Wake Host: if host restarted or capture stopped while
+    // viewer is waiting on ?virtualDisplay=1 / ?companion=1, wake host capture.
+    if (isCompanionSession) {
+        let _lastWakeMs = 0;
+        const _checkCompanionHost = async () => {
+            const token = (() => { try { return localStorage.getItem('ns_device_token'); } catch (_) { return null; } })();
+            if (!token) return;
+            const now = Date.now();
+            if (now - _lastWakeMs < 8000) return;
+            try {
+                const r = await fetch('/api/status', { cache: 'no-store' });
+                if (!r || !r.ok) return;
+                const st = await r.json();
+                const needVirtual = qp.has('virtualDisplay');
+                if (!st.online || (needVirtual && !st.streaming)) {
+                    _lastWakeMs = Date.now();
+                    const ep = needVirtual ? '/api/companions/session/start-virtual' : '/api/companions/session/start-main';
+                    await fetch(ep, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': 'Bearer ' + token
+                        },
+                        body: needVirtual ? JSON.stringify({}) : undefined
+                    }).catch(() => {});
+                }
+            } catch (_) { }
+        };
+        setTimeout(_checkCompanionHost, 1200);
+        setInterval(_checkCompanionHost, 4000);
+    }
+
+    // USB/Wired Auto-Takeover: if currently connected over Wi-Fi/LAN, switch to
+    // http://127.0.0.1:3000 as soon as adb reverse becomes reachable.
+    if (isCompanionSession && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') {
+        setInterval(async () => {
+            try {
+                const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const t = ac ? setTimeout(() => ac.abort(), 500) : null;
+                const r = await fetch('http://127.0.0.1:3000/api/status', { cache: 'no-store', signal: ac ? ac.signal : undefined });
+                if (t) clearTimeout(t);
+                if (r && r.ok) {
+                    const nextUrl = new URL(window.location.href);
+                    nextUrl.protocol = 'http:';
+                    nextUrl.hostname = '127.0.0.1';
+                    nextUrl.port = '3000';
+                    window.location.replace(nextUrl.toString());
+                }
+            } catch (_) { }
+        }, 4000);
+    }
+})();

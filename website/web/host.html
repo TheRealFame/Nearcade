@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Nearcade Web — Host (EmulatorJS + WebRTC)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #0d1117; color: #e2e8f0; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+    .bar {
+      padding: 8px 12px; background: #161b26; border-bottom: 1px solid #263044;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px;
+    }
+    .badge { padding: 3px 8px; border-radius: 999px; background: #1f2937; color: #34d399; font-weight: 600; }
+    button, label.btn {
+      background: #ff6b4a; color: #fff; border: 0; border-radius: 6px; padding: 6px 10px;
+      font-weight: 600; cursor: pointer; font-size: 12px; display: inline-block;
+    }
+    button.sec { background: #263044; color: #e2e8f0; }
+    button:hover, label.btn:hover { opacity: 0.9; }
+    .wrap { flex: 1; display: flex; align-items: center; justify-content: center; padding: 8px; min-height: 0; position: relative; }
+    #gameStage { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; position: relative; }
+    #game { max-width: 100%; max-height: 100%; aspect-ratio: 16 / 9; background: #070a10; border: 1px solid #2c384e; border-radius: 8px; }
+    #ejsContainer { width: 100%; height: 100%; max-width: 960px; max-height: 540px; display: none; border: 1px solid #2c384e; border-radius: 8px; overflow: hidden; }
+    .drop-banner {
+      position: absolute; inset: 16px; border: 2px dashed #334155; border-radius: 10px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+      background: rgba(13, 17, 23, 0.92); z-index: 5; text-align: center; padding: 20px;
+    }
+    .drop-banner.hidden { display: none; }
+    .hint { padding: 6px 12px; font-size: 11px; color: #94a3b8; background: #121722; border-top: 1px solid #263044; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <div>
+      <strong>Room:</strong> <span id="roomCode">DEMO</span>
+      <span class="badge" id="statusBadge">Connecting...</span>
+      <span style="margin-left:8px;">Viewers: <strong id="viewerCount">0</strong></span>
+      <span style="margin-left:8px;">Input pkts/s: <strong id="pktRate">0</strong></span>
+      <span style="margin-left:8px;">FPS: <strong id="fpsEl">60</strong></span>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <label class="btn" for="romInput">Load ROM (.nes/.sfc/.gba/.md/.z64/.zip)</label>
+      <input id="romInput" type="file" accept=".nes,.sfc,.smc,.gba,.gb,.gbc,.md,.gen,.bin,.z64,.n64,.v64,.zip" style="display:none;">
+      <button class="sec" id="demoBtn">Built-in 60fps Test</button>
+      <button class="sec" id="audioBtn">Enable Synth Audio</button>
+    </div>
+  </div>
+  <div class="wrap">
+    <div id="gameStage">
+      <div id="dropBanner" class="drop-banner">
+        <div style="font-size:16px;font-weight:700;color:#ff6b4a;">Drop any Retro ROM here to host via EmulatorJS (Wasm)</div>
+        <div style="font-size:12px;color:#94a3b8;max-width:520px;">
+          Supports <code>.nes</code>, <code>.sfc/.smc</code> (SNES), <code>.gba</code>, <code>.md/.gen</code> (Genesis), <code>.z64/.n64</code>, or <code>.zip</code>.
+          ROMs stay 100% in your browser — only video/audio streams to viewers.
+        </div>
+        <div style="display:flex;gap:8px;margin-top:6px;">
+          <label class="btn" for="romInput">Choose ROM File</label>
+          <button class="sec" id="startBuiltinBtn">Or Run Built-in 60fps Co-op Test</button>
+        </div>
+      </div>
+      <div id="ejsContainer"><div id="emulator"></div></div>
+      <canvas id="game" width="960" height="540" style="display:none;"></canvas>
+    </div>
+  </div>
+  <div class="hint">
+    1) Click <strong>Play Now</strong> in the emulator (unlocks WebAudio/60fps loop). 2) Press <strong>Enter</strong> (Start) to begin. Host = P1, Viewer = P2 (WASD/Arrows + Space/Enter or Gamepad).
+  </div>
+
+  <script src="./signal.js"></script>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const ROOM = (params.get('room') || 'DEMO').toUpperCase();
+    document.getElementById('roomCode').textContent = ROOM;
+
+    const statusBadge = document.getElementById('statusBadge');
+    const viewerCountEl = document.getElementById('viewerCount');
+    const pktRateEl = document.getElementById('pktRate');
+    const fpsEl = document.getElementById('fpsEl');
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const dropBanner = document.getElementById('dropBanner');
+    const ejsContainer = document.getElementById('ejsContainer');
+
+    // Force preserveDrawingBuffer:true on EmulatorJS WebGL contexts so 60fps canvas capture never reads black frames
+    const _origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+      if (type === 'webgl' || type === 'webgl2') {
+        attrs = Object.assign({}, attrs || {}, { preserveDrawingBuffer: true });
+      }
+      return _origGetContext.call(this, type, attrs);
+    };
+
+    // Keep EmulatorJS / requestAnimationFrame running at 60Hz even when the Host tab is in the background
+    const _origRAF = window.requestAnimationFrame.bind(window);
+    const _bgRafQueue = new Map();
+    let _bgRafId = 1;
+    const _tickerWorker = new Worker(URL.createObjectURL(new Blob(
+      ['setInterval(() => postMessage(0), 1000 / 60);'],
+      { type: 'application/javascript' }
+    )));
+    const _workerListeners = new Set();
+    _tickerWorker.onmessage = () => {
+      for (const fn of _workerListeners) fn();
+      if (document.hidden && _bgRafQueue.size > 0) {
+        const cbs = Array.from(_bgRafQueue.values());
+        _bgRafQueue.clear();
+        const now = performance.now();
+        for (const cb of cbs) {
+          try { cb(now); } catch (_) {}
+        }
+      }
+    };
+    window.requestAnimationFrame = function(cb) {
+      if (!document.hidden) return _origRAF(cb);
+      const id = _bgRafId++;
+      _bgRafQueue.set(id, cb);
+      return id;
+    };
+    const _origCAF = window.cancelAnimationFrame.bind(window);
+    window.cancelAnimationFrame = function(id) {
+      _bgRafQueue.delete(id);
+      return _origCAF(id);
+    };
+
+    // ── Virtual Gamepad Shim + Direct EmulatorJS simulateInput Bridge ──
+    const virtualPads = [null, null, null, null];
+    const origGetGamepads = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : () => [];
+    const lastSimState = {};
+
+    function simEjs(slot, ctrlIdx, val) {
+      const gm = window.EJS_emulator && window.EJS_emulator.gameManager;
+      if (!gm || typeof gm.simulateInput !== 'function') return;
+      const key = `${slot}:${ctrlIdx}`;
+      if (lastSimState[key] === val) return;
+      lastSimState[key] = val;
+      try { gm.simulateInput(slot, ctrlIdx, val); } catch (_) {}
+    }
+
+    function updateVirtualPad(slot, data) {
+      const prevPad = virtualPads[slot];
+      const wasDisconnected = !prevPad;
+      const btnMask = Number(data.buttons) || 0;
+      const lx = Math.max(-1, Math.min(1, Number(data.lx) || 0));
+      const ly = Math.max(-1, Math.min(1, Number(data.ly) || 0));
+      const buttons = [];
+      for (let i = 0; i < 16; i++) {
+        let pressed = !!(btnMask & (1 << i));
+        // Mirror stick into standard Gamepad D-pad buttons (12=Up,13=Down,14=Left,15=Right) for NES/SNES cores
+        if (i === 12 && ly < -0.5) pressed = true;
+        if (i === 13 && ly > 0.5) pressed = true;
+        if (i === 14 && lx < -0.5) pressed = true;
+        if (i === 15 && lx > 0.5) pressed = true;
+        buttons.push({ pressed, touched: pressed, value: pressed ? 1.0 : 0.0 });
+      }
+      virtualPads[slot] = {
+        id: `Nearcade Web Virtual Pad (P${slot + 1})`,
+        index: slot,
+        connected: true,
+        mapping: 'standard',
+        timestamp: performance.now(),
+        axes: [lx, ly, 0, 0],
+        buttons
+      };
+      if (wasDisconnected && !ejsActive) {
+        try {
+          const ev = new Event('gamepadconnected');
+          ev.gamepad = virtualPads[slot];
+          window.dispatchEvent(ev);
+        } catch (_) {}
+      }
+
+      // Directly inject into EmulatorJS RetroArch core (0=B, 2=Select, 3=Start, 4=Up, 5=Down, 6=Left, 7=Right, 8=A)
+      if (ejsActive) {
+        simEjs(slot, 4, buttons[12].pressed ? 1 : 0);
+        simEjs(slot, 5, buttons[13].pressed ? 1 : 0);
+        simEjs(slot, 6, buttons[14].pressed ? 1 : 0);
+        simEjs(slot, 7, buttons[15].pressed ? 1 : 0);
+        simEjs(slot, 8, buttons[0].pressed ? 1 : 0);
+        simEjs(slot, 0, buttons[1].pressed ? 1 : 0);
+        simEjs(slot, 3, buttons[9].pressed ? 1 : 0);
+      }
+    }
+
+    try {
+      Object.defineProperty(navigator, 'getGamepads', {
+        configurable: true,
+        value: () => {
+          const real = origGetGamepads();
+          if (ejsActive) return real;
+          const arr = Array.from(real || []);
+          return [
+            arr[0] || virtualPads[0],
+            virtualPads[1] || arr[1] || null,
+            virtualPads[2] || arr[2] || null,
+            virtualPads[3] || arr[3] || null
+          ];
+        }
+      });
+    } catch (_) {}
+
+    // ── Capture Source Tracking (switches cleanly between Built-in Canvas and EmulatorJS Canvas) ──
+    let activeCanvas = canvas;
+    let activeStream = canvas.captureStream(60);
+    let audioCtx = null;
+    let audioDest = null;
+
+    function hookWebAudioCapture() {
+      if (audioCtx) return;
+      const OrigAC = window.AudioContext || window.webkitAudioContext;
+      if (!OrigAC) return;
+      audioCtx = new OrigAC();
+      audioDest = audioCtx.createMediaStreamDestination();
+    }
+
+    function getOutgoingStream() {
+      const tracks = [];
+      if (activeStream) tracks.push(...activeStream.getVideoTracks());
+      if (audioDest) tracks.push(...audioDest.stream.getAudioTracks());
+      return new MediaStream(tracks);
+    }
+
+    function replaceStreamOnAllPeers(newStream) {
+      activeStream = newStream;
+      const newVideo = newStream.getVideoTracks()[0];
+      if (!newVideo) return;
+      for (const [, p] of peers) {
+        const sender = p.pc.getSenders().find(s => s.track && s.track.kind === 'video');
+        if (sender) sender.replaceTrack(newVideo).catch((err) => {
+          console.warn('[Nearcade Web] replaceTrack failed:', err);
+          statusBadge.textContent = `replaceTrack error: ${err.message || err}`;
+        });
+      }
+    }
+
+    // ── WebAudio Synth for Built-in Test ──
+    document.getElementById('audioBtn').onclick = () => {
+      hookWebAudioCapture();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      document.getElementById('audioBtn').textContent = 'Audio Active';
+      if (audioDest) {
+        const aTrack = audioDest.stream.getAudioTracks()[0];
+        if (aTrack) {
+          for (const [, p] of peers) {
+            if (!p.pc.getSenders().some(s => s.track && s.track.kind === 'audio')) {
+              p.pc.addTrack(aTrack, getOutgoingStream());
+            }
+          }
+        }
+      }
+    };
+
+    function playTone(freq, dur = 0.08, type = 'triangle') {
+      if (!audioCtx || !audioDest) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      osc.connect(gain);
+      gain.connect(audioDest);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + dur);
+    }
+
+    // ── Serverless P2P Signaling (BroadcastChannel + Trystero/Nostr; zero VPS required) ──
+    const ws = window.createNearcadeWebSignal(ROOM);
+    const peers = new Map(); // peerId -> { pc, slot, player, pendingIce, remoteSet }
+
+    const COLORS = ['#ff6b4a', '#38bdf8', '#c084fc', '#4ade80'];
+    const players = [
+      { id: 'host', slot: 0, x: 240, y: 270, vx: 0, vy: 0, score: 0, dash: 0, input: { lx: 0, ly: 0, action: false } }
+    ];
+
+    let pktCount = 0;
+    let frameCounter = 0;
+    let lastEncodedFrames = 0;
+    let lastTxFps = 0;
+    let dcSentCount = 0;
+    let zeroTxSeconds = 0;
+    let useDcVideoFallback = false;
+    setInterval(async () => {
+      pktRateEl.textContent = String(pktCount);
+      fpsEl.textContent = useDcVideoFallback
+        ? `${frameCounter} (dc ${dcSentCount})`
+        : (lastTxFps > 0 ? `${frameCounter} (tx ${lastTxFps})` : String(frameCounter));
+      pktCount = 0;
+      frameCounter = 0;
+      dcSentCount = 0;
+      // Check outbound WebRTC video framesEncoded on first peer
+      const firstPeer = peers.values().next().value;
+      if (firstPeer && firstPeer.pc) {
+        try {
+          const stats = await firstPeer.pc.getStats();
+          let enc = 0;
+          stats.forEach((r) => {
+            if (r.type === 'outbound-rtp' && r.kind === 'video') enc += r.framesEncoded || 0;
+          });
+          lastTxFps = Math.max(0, enc - lastEncodedFrames);
+          lastEncodedFrames = enc;
+          if (lastTxFps === 0 && (boundEjsCanvas || (window.EJS_emulator && window.EJS_emulator.started))) {
+            zeroTxSeconds++;
+            if (zeroTxSeconds >= 2 && !useDcVideoFallback) {
+              useDcVideoFallback = true;
+              console.warn('[Nearcade Web] WebRTC video framesEncoded=0; enabling DataChannel video fallback.');
+              statusBadge.textContent = 'Streaming via DataChannel fallback';
+            }
+          } else if (lastTxFps > 0) {
+            zeroTxSeconds = 0;
+            useDcVideoFallback = false;
+          }
+        } catch (_) {}
+      } else {
+        lastEncodedFrames = 0;
+        lastTxFps = 0;
+        zeroTxSeconds = 0;
+      }
+    }, 1000);
+
+    // DataChannel video fallback pump (driven by Web Worker ticker so background tabs keep streaming)
+    let _dcSending = false;
+    let _dcSendingAt = 0;
+    let _dcTick = 0;
+    _workerListeners.add(() => {
+      if (!useDcVideoFallback || peers.size === 0) return;
+      if ((_dcTick++ % 2) !== 0) return; // ~30fps
+      const now = Date.now();
+      if (_dcSending && (now - _dcSendingAt) < 500) return;
+      const src = ejsActive ? ejsContainer.querySelector('canvas') : canvas;
+      if (!src || src.width <= 0 || src.height <= 0) return;
+      const hasOpen = Array.from(peers.values()).some(p => p.videoDc && p.videoDc.readyState === 'open' && p.videoDc.bufferedAmount < 512 * 1024);
+      if (!hasOpen) return;
+      _dcSending = true;
+      _dcSendingAt = now;
+      try {
+        src.toBlob((blob) => {
+          if (!blob) { _dcSending = false; return; }
+          blob.arrayBuffer().then((buf) => {
+            if (buf.byteLength < 250000) {
+              for (const [, p] of peers) {
+                if (p.videoDc && p.videoDc.readyState === 'open' && p.videoDc.bufferedAmount < 512 * 1024) {
+                  try { p.videoDc.send(buf); } catch (_) {}
+                }
+              }
+              dcSentCount++;
+            }
+            _dcSending = false;
+          }).catch(() => { _dcSending = false; });
+        }, 'image/jpeg', 0.6);
+      } catch (_) { _dcSending = false; }
+    });
+
+    function nextSlot() {
+      const used = new Set(players.map(p => p.slot));
+      for (let s = 1; s < 4; s++) if (!used.has(s)) return s;
+      return 1;
+    }
+
+    const ENABLE_SLOT_TAKEOVER = false;
+
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'register-host', room: ROOM }));
+    ws.onmessage = async (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'host-ready') {
+        statusBadge.textContent = 'Host Online';
+      } else if (msg.type === 'viewer-joined') {
+        await createViewerPeer(msg.peerId);
+      } else if (msg.type === 'viewer-left') {
+        removeViewerPeer(msg.peerId);
+      } else if (msg.type === 'answer' && peers.has(msg.from)) {
+        const entry = peers.get(msg.from);
+        await entry.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+        entry.remoteSet = true;
+        while (entry.pendingIce.length > 0) {
+          await entry.pc.addIceCandidate(entry.pendingIce.shift()).catch(() => {});
+        }
+      } else if (msg.type === 'ice' && peers.has(msg.from) && msg.candidate) {
+        const entry = peers.get(msg.from);
+        if (entry.remoteSet) {
+          await entry.pc.addIceCandidate(msg.candidate).catch(() => {});
+        } else {
+          entry.pendingIce.push(msg.candidate);
+        }
+      } else if (ENABLE_SLOT_TAKEOVER && msg.type === 'claim-slot' && peers.has(msg.from)) {
+        const reqSlot = Math.max(1, Math.min(3, Number(msg.slot) || 1));
+        const requester = peers.get(msg.from);
+        const oldSlot = requester.slot;
+        if (oldSlot !== reqSlot) {
+          for (const [oid, other] of peers) {
+            if (oid !== msg.from && other.slot === reqSlot) {
+              other.slot = oldSlot;
+              other.player.slot = oldSlot;
+              ws.send(JSON.stringify({ type: 'slot-assigned', target: oid, slot: oldSlot }));
+            }
+          }
+          requester.slot = reqSlot;
+          requester.player.slot = reqSlot;
+          ws.send(JSON.stringify({ type: 'slot-assigned', target: msg.from, slot: reqSlot }));
+        }
+      }
+    };
+
+    async function createViewerPeer(peerId) {
+      if (peers.has(peerId)) removeViewerPeer(peerId);
+      const slot = nextSlot();
+      const player = {
+        id: peerId, slot,
+        x: 240 + slot * 140, y: 270, vx: 0, vy: 0, score: 0, dash: 0,
+        input: { lx: 0, ly: 0, action: false }
+      };
+      players.push(player);
+
+      const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+      const stream = getOutgoingStream();
+      for (const track of stream.getTracks()) pc.addTrack(track, stream);
+
+      // Prefer VP8 to avoid Linux VAAPI H264 hardware encoder stalls (framesEncoded: 0)
+      try {
+        const videoTransceiver = pc.getTransceivers().find(t => t.sender && t.sender.track && t.sender.track.kind === 'video');
+        if (videoTransceiver && typeof RTCRtpSender !== 'undefined' && RTCRtpSender.getCapabilities) {
+          const caps = RTCRtpSender.getCapabilities('video');
+          if (caps && Array.isArray(caps.codecs)) {
+            const vp8 = caps.codecs.filter(c => c.mimeType.toLowerCase() === 'video/vp8');
+            const vp9 = caps.codecs.filter(c => c.mimeType.toLowerCase() === 'video/vp9');
+            const rest = caps.codecs.filter(c => !['video/vp8', 'video/vp9'].includes(c.mimeType.toLowerCase()));
+            if (vp8.length > 0 && videoTransceiver.setCodecPreferences) {
+              videoTransceiver.setCodecPreferences([...vp8, ...vp9, ...rest]);
+            }
+          }
+        }
+      } catch (_) {}
+
+      const inputChannel = pc.createDataChannel('orp-input', { ordered: false, maxRetransmits: 0 });
+      inputChannel.onmessage = (m) => {
+        pktCount++;
+        try {
+          const data = JSON.parse(m.data);
+          if (data.type === 'gamepad') {
+            const curSlot = entry.slot;
+            player.input.lx = Math.max(-1, Math.min(1, Number(data.lx) || 0));
+            player.input.ly = Math.max(-1, Math.min(1, Number(data.ly) || 0));
+            player.input.action = !!(data.buttons & 1);
+            updateVirtualPad(curSlot, data);
+          }
+        } catch (_) {}
+      };
+
+      const videoDc = pc.createDataChannel('orp-fallback-video', { ordered: false, maxRetransmits: 0 });
+      videoDc.binaryType = 'arraybuffer';
+
+      const entry = { pc, slot, player, videoDc, pendingIce: [], remoteSet: false };
+      peers.set(peerId, entry);
+      viewerCountEl.textContent = String(peers.size);
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) ws.send(JSON.stringify({ type: 'ice', target: peerId, candidate: ev.candidate }));
+      };
+      pc.onconnectionstatechange = () => {
+        statusBadge.textContent = `Host (${pc.connectionState})`;
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      ws.send(JSON.stringify({ type: 'offer', target: peerId, sdp: offer.sdp, slot }));
+    }
+
+    function removeViewerPeer(peerId) {
+      const entry = peers.get(peerId);
+      if (!entry) return;
+      virtualPads[entry.slot] = null;
+      entry.pc.close();
+      peers.delete(peerId);
+      const idx = players.findIndex(p => p.id === peerId);
+      if (idx > 0) players.splice(idx, 1);
+      viewerCountEl.textContent = String(peers.size);
+    }
+
+    // ── EmulatorJS ROM Loader ──
+    function detectCore(filename) {
+      const ext = filename.split('.').pop().toLowerCase();
+      if (ext === 'nes') return 'nes';
+      if (ext === 'sfc' || ext === 'smc') return 'snes';
+      if (ext === 'gba') return 'gba';
+      if (ext === 'gb' || ext === 'gbc') return 'gb';
+      if (ext === 'md' || ext === 'gen' || ext === 'bin') return 'segaMD';
+      if (ext === 'z64' || ext === 'n64' || ext === 'v64') return 'n64';
+      return 'snes';
+    }
+
+    let ejsActive = false;
+    let boundEjsCanvas = null;
+    let boundEjsW = 0;
+    let boundEjsH = 0;
+
+    function bindEjsCanvasIfReady() {
+      const ejsCanvas = ejsContainer.querySelector('canvas');
+      if (!ejsCanvas || ejsCanvas.width <= 0 || ejsCanvas.height <= 0) return;
+      if (ejsCanvas !== boundEjsCanvas || ejsCanvas.width !== boundEjsW || ejsCanvas.height !== boundEjsH) {
+        boundEjsCanvas = ejsCanvas;
+        boundEjsW = ejsCanvas.width;
+        boundEjsH = ejsCanvas.height;
+        activeCanvas = ejsCanvas;
+        const cap = ejsCanvas.captureStream(60);
+        const vt = cap.getVideoTracks()[0];
+        if (vt) vt.contentHint = 'motion';
+        replaceStreamOnAllPeers(cap);
+        statusBadge.textContent = `Streaming EmulatorJS (${ejsCanvas.width}x${ejsCanvas.height})`;
+      }
+    }
+
+    function loadRomUrl(romUrl, displayName) {
+      dropBanner.classList.add('hidden');
+      canvas.style.display = 'none';
+      ejsContainer.style.position = 'relative';
+      ejsContainer.style.zIndex = '1';
+      ejsContainer.style.display = 'block';
+      ejsActive = true;
+
+      window.EJS_player = '#emulator';
+      window.EJS_core = detectCore(displayName);
+      window.EJS_gameUrl = romUrl;
+      window.EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
+      window.EJS_startOnLoaded = false;
+      window.EJS_onGameStart = () => bindEjsCanvasIfReady();
+
+      setInterval(bindEjsCanvasIfReady, 300);
+
+      const s = document.createElement('script');
+      s.src = 'https://cdn.emulatorjs.org/stable/data/loader.js';
+      document.body.appendChild(s);
+    }
+
+    function loadRomFile(file) {
+      if (!file) return;
+      loadRomUrl(URL.createObjectURL(file), file.name);
+    }
+
+    document.getElementById('romInput').onchange = (e) => loadRomFile(e.target.files[0]);
+    const stage = document.getElementById('gameStage');
+    stage.addEventListener('dragover', (e) => e.preventDefault());
+    stage.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) loadRomFile(e.dataTransfer.files[0]);
+    });
+
+    // ── Built-in 60fps Fallback Arena (uses Web Worker ticker so background tabs NEVER freeze!) ──
+    let builtinRunning = false;
+    function startBuiltinTest() {
+      dropBanner.classList.add('hidden');
+      ejsContainer.style.display = 'none';
+      ejsActive = false;
+      canvas.style.position = '';
+      canvas.style.left = '';
+      canvas.style.display = 'block';
+      activeCanvas = canvas;
+      replaceStreamOnAllPeers(canvas.captureStream(60));
+      if (builtinRunning) return;
+      builtinRunning = true;
+      _workerListeners.add(tick);
+    }
+
+    document.getElementById('demoBtn').onclick = startBuiltinTest;
+    document.getElementById('startBuiltinBtn').onclick = startBuiltinTest;
+
+    const localKeys = new Set();
+    window.addEventListener('keydown', (e) => localKeys.add(e.code));
+    window.addEventListener('keyup', (e) => localKeys.delete(e.code));
+
+    const orb = { x: 480, y: 270, r: 14 };
+    const sparks = [];
+    function spawnOrb() {
+      orb.x = 80 + Math.random() * (canvas.width - 160);
+      orb.y = 80 + Math.random() * (canvas.height - 160);
+    }
+
+    function tick() {
+      frameCounter++;
+      if (ejsActive) {
+        bindEjsCanvasIfReady();
+        const vt = activeStream && activeStream.getVideoTracks ? activeStream.getVideoTracks()[0] : null;
+        if (vt && typeof vt.requestFrame === 'function') {
+          try { vt.requestFrame(); } catch (_) {}
+        }
+        return;
+      }
+      const p0 = players[0];
+      let lx = 0, ly = 0;
+      if (localKeys.has('ArrowLeft') || localKeys.has('KeyA')) lx -= 1;
+      if (localKeys.has('ArrowRight') || localKeys.has('KeyD')) lx += 1;
+      if (localKeys.has('ArrowUp') || localKeys.has('KeyW')) ly -= 1;
+      if (localKeys.has('ArrowDown') || localKeys.has('KeyS')) ly += 1;
+      p0.input.lx = lx;
+      p0.input.ly = ly;
+      p0.input.action = localKeys.has('Space');
+
+      ctx.fillStyle = '#070a10';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = '#131c2e';
+      ctx.lineWidth = 1;
+      for (let x = 0; x < canvas.width; x += 48) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke(); }
+      for (let y = 0; y < canvas.height; y += 48) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke(); }
+
+      ctx.beginPath();
+      ctx.arc(orb.x, orb.y, orb.r + Math.sin(performance.now() * 0.008) * 2, 0, Math.PI * 2);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fill();
+
+      for (const p of players) {
+        const speed = p.input.action && p.dash <= 0 ? 11 : 5.2;
+        if (p.input.action && p.dash <= 0) { p.dash = 25; playTone(220 + p.slot * 60, 0.06, 'sine'); }
+        if (p.dash > 0) p.dash--;
+
+        p.vx = p.vx * 0.72 + p.input.lx * speed * 0.28;
+        p.vy = p.vy * 0.72 + p.input.ly * speed * 0.28;
+        p.x = Math.max(24, Math.min(canvas.width - 24, p.x + p.vx));
+        p.y = Math.max(24, Math.min(canvas.height - 24, p.y + p.vy));
+
+        const dx = p.x - orb.x, dy = p.y - orb.y;
+        if (dx * dx + dy * dy < (22 + orb.r) ** 2) {
+          p.score += 1;
+          playTone(520 + p.slot * 90, 0.12, 'triangle');
+          for (let i = 0; i < 10; i++) {
+            sparks.push({ x: orb.x, y: orb.y, vx: (Math.random() - 0.5) * 7, vy: (Math.random() - 0.5) * 7, life: 22, color: COLORS[p.slot % COLORS.length] });
+          }
+          spawnOrb();
+        }
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 20, 0, Math.PI * 2);
+        ctx.fillStyle = COLORS[p.slot % COLORS.length];
+        ctx.fill();
+        ctx.fillStyle = '#070a10';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`P${p.slot + 1}`, p.x, p.y + 5);
+      }
+
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const s = sparks[i];
+        s.x += s.vx; s.y += s.vy; s.life--;
+        ctx.fillStyle = s.color;
+        ctx.globalAlpha = Math.max(0, s.life / 22);
+        ctx.fillRect(s.x, s.y, 4, 4);
+        ctx.globalAlpha = 1;
+        if (s.life <= 0) sparks.splice(i, 1);
+      }
+
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 15px monospace';
+      players.forEach((p, idx) => {
+        ctx.fillStyle = COLORS[p.slot % COLORS.length];
+        ctx.fillText(`P${p.slot + 1}: ${p.score}`, 18 + idx * 110, 28);
+      });
+    }
+
+    // Auto-load external ROM from ~/Downloads/nearcade-web-roms if available; otherwise show picker
+    startBuiltinTest();
+    fetch('/rom/default.nes', { method: 'HEAD' }).then((res) => {
+      if (res.ok) {
+        const romName = res.headers.get('X-Rom-Name') || '3in12ppak.nes';
+        loadRomUrl('/rom/default.nes', romName);
+      } else {
+        dropBanner.classList.remove('hidden');
+      }
+    }).catch(() => {
+      dropBanner.classList.remove('hidden');
+    });
+  </script>
+</body>
+</html>

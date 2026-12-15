@@ -13,6 +13,18 @@ function sanitizeString(str, maxLen = 100) {
   return str.replace(/[<>"'`]/g, "").trim().substring(0, maxLen);
 }
 
+const ALLOWED_TUNNEL_DOMAINS = /\.(trycloudflare\.com|lhr\.life|localhost\.run|serveo\.net|bore\.pub|ngrok(?:-free)?\.app|playit\.gg|shares?\.zrok\.io)$/i;
+
+function isAllowedTunnelUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    return ALLOWED_TUNNEL_DOMAINS.test(u.hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     try {
@@ -127,8 +139,7 @@ export default {
 
           // Whitelist tunnel domains to prevent webhook spam from arbitrary URLs
           if (session.url) {
-            const allowedDomains = /\.(trycloudflare\.com|lhr\.life|serveo\.net|bore\.pub|ngrok(?:-free)?\.app|playit\.gg|shares?\.zrok\.io)$/i;
-            if (!allowedDomains.test(new URL(session.url).hostname)) {
+            if (!isAllowedTunnelUrl(session.url)) {
               console.log(`[Worker] Rejected ping with disallowed domain: ${session.url}`);
               return new Response("Forbidden", { status: 403, headers: CORS });
             }
@@ -582,6 +593,39 @@ if (env.BANS_KV) {
         }
 
         return new Response("Method Not Allowed", { status: 405, headers: CORS });
+      }
+
+      // Client version check (used by dashboard-main.js & host-engine.js)
+      if (url.pathname === "/api/client-version") {
+        let minimum = env.MIN_CLIENT_VERSION || "0.0.0";
+        let latest = env.LATEST_CLIENT_VERSION || minimum;
+        try {
+          const cache = typeof caches !== "undefined" ? caches.default : null;
+          const cacheKey = new Request("https://nearcade.cutefame.net/_version-cache", request);
+          const cached = cache ? await cache.match(cacheKey) : null;
+          if (cached) {
+            const body = await cached.json();
+            minimum = body.minimum || minimum;
+            latest = body.latest || latest;
+          } else {
+            const gh = await fetch("https://api.github.com/repos/TheRealFame/Nearcade/releases/latest", {
+              headers: { "User-Agent": "Nearcade-Worker" },
+              signal: AbortSignal.timeout(5000),
+            });
+            if (gh.ok) {
+              const data = await gh.json();
+              latest = (data.tag_name || "").replace(/^v/i, "") || latest;
+              minimum = env.MIN_CLIENT_VERSION || latest;
+              if (cache) {
+                const toCache = new Response(JSON.stringify({ minimum, latest }), {
+                  headers: { "Cache-Control": "public, max-age=3600" },
+                });
+                await cache.put(cacheKey, toCache.clone());
+              }
+            }
+          }
+        } catch (_) {}
+        return json({ minimum, latest });
       }
 
       // Home page

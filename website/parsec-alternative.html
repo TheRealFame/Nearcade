@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nearcade vs Parsec — Free Parsec Alternative for Linux, Wayland &amp; Browser Guests</title>
+  <meta name="description" content="Looking for a Parsec alternative that works on Linux Wayland and lets friends join straight from a web browser without installing anything? Compare Nearcade vs Parsec.">
+  <link rel="canonical" href="https://nearcade.cutefame.net/parsec-alternative">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Nearcade vs Parsec — Browser-First Couch Co-Op &amp; Linux Wayland Support">
+  <meta property="og:description" content="Host local multiplayer games from Windows, Linux Wayland, or Steam Deck and let friends join from any browser with zero downloads.">
+  <meta property="og:url" content="https://nearcade.cutefame.net/parsec-alternative">
+  <meta property="og:image" content="https://nearcade.cutefame.net/Nearcade.png">
+  <meta name="theme-color" content="#ff5d3d">
+  <link rel="icon" type="image/png" href="Nearcade.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root { --bg: #090a0c; --surface: #171a1f; --accent: #ff5d3d; --text: #f3f5f8; --muted: #98a2b3; --border: rgba(255,255,255,0.08); }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Outfit', sans-serif; background: var(--bg); color: var(--text); line-height: 1.65; }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 48px 24px 80px; }
+    .nav { display: flex; justify-content: space-between; align-items: center; margin-bottom: 48px; }
+    .nav a { color: var(--muted); text-decoration: none; font-weight: 600; font-size: 14px; }
+    .nav a:hover { color: var(--text); }
+    .badge { display: inline-block; padding: 6px 12px; border-radius: 999px; background: rgba(255,93,61,0.14); color: var(--accent); font-size: 12px; font-weight: 700; margin-bottom: 16px; }
+    h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.1; letter-spacing: -0.04em; margin-bottom: 18px; }
+    .lead { font-size: 18px; color: var(--muted); margin-bottom: 36px; }
+    table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; margin-bottom: 40px; }
+    th, td { padding: 14px 18px; text-align: left; border-bottom: 1px solid var(--border); font-size: 15px; }
+    th { background: rgba(255,255,255,0.03); font-weight: 700; }
+    td.yes { color: #34d399; font-weight: 700; }
+    td.no { color: #f87171; font-weight: 600; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; margin-bottom: 44px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 22px; }
+    .card h2 { font-size: 18px; margin-bottom: 8px; }
+    .card p { color: var(--muted); font-size: 14px; }
+    .cta { display: inline-block; background: var(--accent); color: #fff; padding: 14px 26px; border-radius: 10px; font-weight: 700; text-decoration: none; }
+    footer { margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    footer a { color: var(--muted); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="nav">
+      <a href="/">← Nearcade Home</a>
+      <div style="display:flex; gap:18px;">
+        <a href="/moonlight-alternative">Nearcade vs Moonlight</a>
+        <a href="/arcade">Open Arcade</a>
+      </div>
+    </nav>
+
+    <span class="badge">Parsec Alternative</span>
+    <h1>Nearcade vs Parsec: Host Couch Co-Op with Zero Guest Installs</h1>
+    <p class="lead">Parsec requires every friend to install a desktop app and create an account, and still cannot host on Linux. Nearcade lets you host from Windows, Linux Wayland, or Steam Deck and invite friends via a simple browser link.</p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Feature</th>
+          <th>Nearcade</th>
+          <th>Parsec</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>Guests join in a web browser (no install / no account)</td><td class="yes">Yes</td><td class="no">No (Desktop app + account required)</td></tr>
+        <tr><td>Host from Linux (X11 &amp; Wayland / Steam Deck)</td><td class="yes">Yes</td><td class="no">No (Windows/macOS host only)</td></tr>
+        <tr><td>Headless Xvfb Auto-Host game sandboxes</td><td class="yes">Yes</td><td class="no">No</td></tr>
+        <tr><td>Mobile touch &amp; virtual gamepad controls</td><td class="yes">Yes</td><td class="no">Limited</td></tr>
+        <tr><td>Self-hostable &amp; open source</td><td class="yes">Yes</td><td class="no">Proprietary</td></tr>
+      </tbody>
+    </table>
+
+    <div class="cards">
+      <div class="card">
+        <h2>Zero-Friction Browser Join</h2>
+        <p>Send a link and a 4-digit PIN. Friends open Chrome, Firefox, or Safari on laptop or mobile and immediately pick up a controller.</p>
+      </div>
+      <div class="card">
+        <h2>Built for Linux &amp; Wayland</h2>
+        <p>Native PipeWire capture, virtual audio routing, and uinput virtual controllers work on KDE/GNOME Wayland and SteamOS.</p>
+      </div>
+      <div class="card">
+        <h2>Isolated Auto-Host Sandboxes</h2>
+        <p>Run local co-op games inside an isolated Xvfb display so guests can play without interrupting your main desktop or stealing keyboard focus.</p>
+      </div>
+    </div>
+
+    <div style="display:flex; align-items:center; gap:18px; flex-wrap:wrap;">
+      <a href="https://github.com/TheRealFame/Nearcade" class="cta">Download Nearcade on GitHub</a>
+      <a href="https://alternativeto.net/software/nearcade/about/?utm_source=badge&utm_medium=referral" target="_blank">
+        <img src="https://alternativeto.net/static/badges/badge-compact-dark.svg"
+             alt="Nearcade | AlternativeTo"
+             width="171" height="58"
+             style="width: 171px; height: 58px;" />
+      </a>
+    </div>
+
+    <footer>
+      <span>Nearcade • Free Parsec Alternative</span>
+      <div style="display:flex; gap:16px;">
+        <a href="/">Home</a>
+        <a href="/arcade">Live Arcade</a>
+        <a href="/moonlight-alternative">Moonlight Alternative</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

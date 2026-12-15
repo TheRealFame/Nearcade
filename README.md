@@ -2,6 +2,13 @@
   <img src="assets/NearcadeTitle.png" width="400">
 <h1>Nearcade <a href="https://discord.gg/Yz3NeEBdPQ" target="_blank" title="Join our Discord"><img src="https://img.icons8.com/?size=100&id=M725CLW4L7wE&format=png&color=000000" width="28" height="28" style="vertical-align:middle;"></a></h1>
 
+<a href="https://alternativeto.net/software/nearcade/about/?utm_source=badge&utm_medium=referral" target="_blank">
+  <img src="https://alternativeto.net/static/badges/badge-compact-dark.svg"
+       alt="Nearcade | AlternativeTo"
+       width="171" height="58"
+       style="width: 171px; height: 58px;" />
+</a>
+
 [English](README.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português](README.pt.md) | [日本語](README.ja.md)
 ## Screenshots -- Dashboard, Viewer Page, Arcade
 
@@ -13,9 +20,9 @@
 </div>
 
 ## Project Mission
-Nearcade is an open-source platform that lets you play local co-op games over the internet with friends. It is built for self-hosted setups. It uses peer-to-peer connections and native operating system audio and input routing to keep input delay low.
+Nearcade is an open-source platform that lets you play local co-op games over the internet with friends—built as a free, self-hosted **Parsec & Parsec Arcade alternative**. It uses peer-to-peer WebRTC connections and native operating system audio and input routing to keep input delay low.
 
-The main focus is private setups. The host app requires no special network configuration. Viewers join through a standard web browser on desktop or mobile devices. The mobile viewer interface includes touch controls and a virtual joystick. Users do not need to download anything to play.
+The main focus is private setups and community lobbies ([Browse Nearcade Arcade](https://nearcade.cutefame.net/arcade)). The host app requires no special network configuration. Viewers join through a standard web browser on desktop or mobile devices. The mobile viewer interface includes touch controls and a virtual joystick. Users do not need to download anything to play.
 
 ## System Requirements
 You need specific software installed on your machine to run the host application.
@@ -45,17 +52,20 @@ The app bundles Cloudflared and Zrok binaries for tunneling and runs them native
 | Keyboard and Mouse Input | Full | Limited | Full |
 | Multi-Controller | Full | Limited | None |
 | Audio Playback | Full | Full | Full |
-| Stability Level | Production | Experimental | Experimental |
+| Stability Level | Production | Experimental (Community-Supported) | Experimental (Community-Supported) |
+
+> **Note:** Nearcade is built and tested on **Linux**. Windows and macOS are experimental and community-supported, so pull requests for those platforms are welcome.
 
 ## Installation and Documentation
-Most users will run the compiled executable file directly. The application handles system setup automatically on launch.
-
-You only need to run the setup script manually if you are using the source code or if the compiled app fails to set up your system. To run the Linux setup script manually, navigate to the bin folder from the root of the project.
+Run the interactive installer from your terminal:
 
 ```bash
-cd bin
-sudo ./linux_setup.sh
+curl -fsSL https://raw.githubusercontent.com/TheRealFame/Nearcade/main/nearcade-installer.sh | bash
 ```
+
+If you are on Windows Command Prompt without bash, use `curl.exe -fsSL https://raw.githubusercontent.com/TheRealFame/Nearcade/main/nearcade-installer.sh -o %TEMP%\nearcade-installer.cmd && %TEMP%\nearcade-installer.cmd`.
+
+You can also grab the compiled app directly from Releases, or run `cd bin/setup && sudo ./linux_setup.sh` manually.
 
 We keep all technical setup instructions, dependency lists, and API guides in a dedicated documentation directory. This keeps the main page clean. You can read these files from the Host Dashboard book icon or by clicking the links below.
 

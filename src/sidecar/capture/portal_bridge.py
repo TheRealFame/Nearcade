@@ -57,13 +57,129 @@ def jem(msg):
     sys.stderr.flush()
 
 
-def request_portal_monitor():
-    """Run CreateSession -> SelectSources(monitor) -> Start -> OpenPipeWireRemote.
+def _token_store_path():
+    cfg_dir = os.path.join(os.path.expanduser("~"), ".config", "Nearcade")
+    os.makedirs(cfg_dir, exist_ok=True)
+    return os.path.join(cfg_dir, "portal_tokens.json")
+
+
+def load_restore_token(key):
+    if not key:
+        return None
+    try:
+        p = _token_store_path()
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            val = data.get(key)
+            return str(val) if val else None
+    except Exception:
+        pass
+    return None
+
+
+def save_restore_token(key, token):
+    if not key or not token:
+        return
+    try:
+        p = _token_store_path()
+        data = {}
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f) or {}
+        data[key] = str(token)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception:
+        pass
+
+
+def clear_restore_token(key):
+    if not key:
+        return
+    try:
+        p = _token_store_path()
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f) or {}
+            if key in data:
+                del data[key]
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2)
+    except Exception:
+        pass
+
+
+def find_gst_launch_and_env():
+    """Find a gst-launch-1.0 binary + env that actually has pipewiresrc."""
+    candidates = [
+        ("/usr/bin/gst-launch-1.0", "/usr/bin/gst-inspect-1.0", "/usr/lib/x86_64-linux-gnu/gstreamer-1.0"),
+        ("gst-launch-1.0", "gst-inspect-1.0", os.environ.get("GST_PLUGIN_PATH", "")),
+    ]
+    for launch_bin, inspect_bin, plugin_path in candidates:
+        if launch_bin.startswith("/") and not os.path.exists(launch_bin):
+            continue
+        env = os.environ.copy()
+        if plugin_path:
+            env["GST_PLUGIN_PATH"] = plugin_path
+        try:
+            r = subprocess.run([inspect_bin, "pipewiresrc"], env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+            if r.returncode == 0:
+                return launch_bin, env
+        except Exception:
+            pass
+    return "gst-launch-1.0", os.environ.copy()
+
+
+def list_wayland_windows():
+    """Enumerate open Wayland & XWayland windows via KWin WindowsRunner (or xwininfo fallback)."""
+    windows = []
+    seen = set()
+    try:
+        import dbus
+        bus = dbus.SessionBus()
+        runner = bus.get_object("org.kde.KWin", "/WindowsRunner")
+        iface = dbus.Interface(runner, "org.kde.krunner1")
+        for m in iface.Match(""):
+            mid = str(m[0])
+            title = str(m[1])
+            app = str(m[2]) if len(m) > 2 else ""
+            uuid = mid.split("_", 1)[1] if "_{" in mid else mid
+            if uuid and uuid not in seen:
+                seen.add(uuid)
+                windows.append({"id": uuid, "title": title, "app": app, "backend": "kwin"})
+        if windows:
+            return windows
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True, timeout=3)
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith("0x") and '"' in line:
+                parts = line.split('"', 2)
+                if len(parts) >= 2 and parts[1].strip():
+                    wid = parts[0].strip().split()[0]
+                    if wid not in seen:
+                        seen.add(wid)
+                        windows.append({"id": wid, "title": parts[1].strip(), "app": "x11", "backend": "xwininfo"})
+    except Exception:
+        pass
+    return windows
+
+
+def request_portal_screencast(source_type="any", restore_key=None):
+    """Run CreateSession -> SelectSources(types, restore_token) -> Start -> OpenPipeWireRemote.
     Returns (fd, node_id, width, height) or (None, None, 0, 0) on failure.
-    Interactive: the compositor shows the screen picker (60 s budget)."""
+    When a valid restore_token exists for restore_key, captures automatically with zero popup!"""
     import dbus
     import dbus.mainloop.glib
     from gi.repository import GLib
+
+    type_map = {"monitor": 1, "window": 2, "any": 3}
+    source_mask = type_map.get(source_type, 3)
+    saved_token = load_restore_token(restore_key) if restore_key else None
 
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
@@ -80,14 +196,18 @@ def request_portal_monitor():
     screencast = dbus.Interface(portal, "org.freedesktop.portal.ScreenCast")
 
     loop = GLib.MainLoop()
-    out = {"fd": None, "node": None, "w": 0, "h": 0, "session": None}
+    out = {"fd": None, "node": None, "w": 0, "h": 0, "session": None, "denied": False}
 
     def on_start_response(response, results):
         bus.remove_signal_receiver(on_start_response, signal_name="Response", path=req_start)
         if response != 0:
+            out["denied"] = True
             jem({"type": "error", "message": f"portal Start denied/timed out: {response}"})
             loop.quit()
             return
+        new_token = results.get("restore_token")
+        if new_token and restore_key:
+            save_restore_token(restore_key, str(new_token))
         streams = results.get('streams', [])
         if streams:
             out["node"] = int(streams[0][0])
@@ -108,14 +228,14 @@ def request_portal_monitor():
     def on_select_response(response, results):
         bus.remove_signal_receiver(on_select_response, signal_name="Response", path=req_select)
         if response != 0:
+            out["denied"] = True
             jem({"type": "error", "message": f"portal SelectSources failed: {response}"})
             loop.quit()
             return
         bus.add_signal_receiver(on_start_response, signal_name="Response",
                                 bus_name="org.freedesktop.portal.Desktop", path=req_start)
         screencast.Start(dbus.ObjectPath(out["session"]), "",
-                         dbus.Dictionary({"handle_token": token_start,
-                                          "persist_mode": dbus.UInt32(1)}, signature='sv'))
+                         dbus.Dictionary({"handle_token": token_start}, signature='sv'))
 
     def on_create_response(response, results):
         bus.remove_signal_receiver(on_create_response, signal_name="Response", path=req_create)
@@ -130,10 +250,17 @@ def request_portal_monitor():
         out["session"] = str(handle)
         bus.add_signal_receiver(on_select_response, signal_name="Response",
                                 bus_name="org.freedesktop.portal.Desktop", path=req_select)
+        select_opts = {
+            "types": dbus.UInt32(source_mask),
+            "multiple": False,
+            "handle_token": token_select,
+            "persist_mode": dbus.UInt32(2 if restore_key else 1),
+        }
+        if saved_token:
+            select_opts["restore_token"] = str(saved_token)
         screencast.SelectSources(
             dbus.ObjectPath(out["session"]),
-            dbus.Dictionary({"types": dbus.UInt32(1), "multiple": False,
-                             "handle_token": token_select}, signature='sv'))
+            dbus.Dictionary(select_opts, signature='sv'))
 
     bus.add_signal_receiver(on_create_response, signal_name="Response",
                             bus_name="org.freedesktop.portal.Desktop", path=req_create)
@@ -142,7 +269,12 @@ def request_portal_monitor():
                          "handle_token": token_create}, signature='sv'))
     GLib.timeout_add_seconds(60, loop.quit)
     loop.run()
-    # Session stays alive: the bus connection + handle live as long as we do.
+
+    # If a saved restore_token failed (e.g. target window closed), clear stale token & retry interactively once
+    if out["fd"] is None and saved_token and restore_key:
+        clear_restore_token(restore_key)
+        return request_portal_screencast(source_type=source_type, restore_key=restore_key)
+
     return out["fd"], out["node"], out["w"], out["h"]
 
 
@@ -195,10 +327,10 @@ def ensure_clean_pipewire_node(node_id):
         pass
 
 
-def build_gst_args(fd, node, w, h, fps, raw_w):
+def build_gst_args(gst_bin, fd, node, w, h, fps, raw_w):
     keepalive = max(1, int(1000 / fps))
     return [
-        "gst-launch-1.0", "--quiet",
+        gst_bin, "--quiet",
         "pipewiresrc", f"fd={fd}", f"path={node}",
         "always-copy=true", f"keepalive-time={keepalive}", "do-timestamp=true", "!",
         "video/x-raw", "!",
@@ -241,13 +373,29 @@ def main():
     ap.add_argument("--encoder", default="software", choices=["vaapi", "nvenc", "software"])
     ap.add_argument("--vaapi-device", default="/dev/dri/renderD128")
     ap.add_argument("--ffmpeg-bin", default="ffmpeg")
+    ap.add_argument("--source-type", default="any", choices=["monitor", "window", "any"],
+                    help="Portal source type: monitor, window, or any (monitor|window)")
+    ap.add_argument("--restore-key", default="default",
+                    help="Key for persisting portal restore_token across launches (auto-capture without popup)")
+    ap.add_argument("--clear-restore-token", action="store_true",
+                    help="Clear saved restore_token for --restore-key before starting")
+    ap.add_argument("--list-windows", action="store_true",
+                    help="Print JSON list of open Wayland/XWayland windows and exit")
     ap.add_argument("--test", action="store_true",
                     help="headless self-test: videotestsrc instead of portal")
     a = ap.parse_args()
 
+    if a.list_windows:
+        sys.stdout.write(json.dumps(list_wayland_windows(), indent=2) + "\n")
+        return 0
+
+    if a.clear_restore_token:
+        clear_restore_token(a.restore_key)
+
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda s, f: (teardown(), sys.exit(0)))
 
+    gst_bin, gst_env = find_gst_launch_and_env()
     w, h = a.width, a.height
     if a.test:
         # fdsink sync=true is LOAD-BEARING (like --quiet and videorate):
@@ -262,15 +410,15 @@ def main():
         # gst stderr is FORWARDED (not DEVNULL): a silent gst death is
         # otherwise undiagnosable; Node ignores non-frame lines harmlessly.
         gst = subprocess.Popen(
-            ["gst-launch-1.0", "--quiet"] + src.split() + ["fd=1"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            [gst_bin, "--quiet"] + src.split() + ["fd=1"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=gst_env,
             preexec_fn=_die_with_parent)
         CHILDREN.append(gst)
         raw_r, raw_w = gst.stdout, None
         threading.Thread(target=_forward_gst_err, args=(gst,),
                          daemon=True).start()
     else:
-        fd, node, pw, ph = request_portal_monitor()
+        fd, node, pw, ph = request_portal_screencast(source_type=a.source_type, restore_key=a.restore_key)
         if fd is None or node is None:
             jem({"type": "error", "message": "portal produced no stream (denied/timeout)"})
             return 2
@@ -291,8 +439,8 @@ def main():
 
         raw_r, raw_w = os.pipe()
         gst = subprocess.Popen(
-            build_gst_args(fd, node, w, h, a.fps, raw_w),
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            build_gst_args(gst_bin, fd, node, w, h, a.fps, raw_w),
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=gst_env,
             pass_fds=(fd, raw_w), preexec_fn=_die_with_parent)
         CHILDREN.append(gst)
         threading.Thread(target=_forward_gst_err, args=(gst,),
