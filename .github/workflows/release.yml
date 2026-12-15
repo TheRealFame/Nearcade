@@ -121,7 +121,8 @@ jobs:
             echo "=== Building backend_android (Nuitka) ==="
             python3 -m pip install nuitka
             cd src/sidecar/input_backends
-            python3 -m nuitka --assume-yes-for-downloads --onefile --output-dir=bin experimental/backend_android.py
+            python3 -m nuitka --assume-yes-for-downloads --onefile --remove-output --output-dir=bin experimental/backend_android.py
+            rm -rf bin/backend_android.build bin/backend_android.dist bin/backend_android.onefile-build
             cd ../../..
 
           elif [ "$RUNNER_OS" == "macOS" ]; then

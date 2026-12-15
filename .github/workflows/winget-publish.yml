@@ -14,7 +14,20 @@ jobs:
     runs-on: windows-latest
     if: github.event.release.prerelease == false || github.event_name == 'workflow_dispatch'
     steps:
+      - name: Check WINGET_TOKEN
+        id: token_check
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)) {
+            Write-Host "WINGET_TOKEN secret is not configured; skipping Winget publish."
+            "configured=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "configured=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
       - name: Submit update PR to microsoft/winget-pkgs
+        if: steps.token_check.outputs.configured == 'true'
         uses: vedantmgoyal9/winget-releaser@v2
         with:
           identifier: TheRealFame.Nearcade
