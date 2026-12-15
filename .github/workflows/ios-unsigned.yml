@@ -29,7 +29,7 @@ jobs:
         run: npm install
 
       - name: Add Capacitor iOS
-        run: npm install @capacitor/ios
+        run: npm install @capacitor/ios@^8.5.3
 
       - name: Build Web Assets for iOS
         run: |
@@ -40,7 +40,7 @@ jobs:
         working-directory: ./tools/os-installers
         run: |
           npm init -y
-          npm install @capacitor/core @capacitor/ios
+          npm install @capacitor/core@^8.5.3 @capacitor/ios@^8.5.3
           if [ ! -d "ios" ]; then
             npx cap add ios
           fi
