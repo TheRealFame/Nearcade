@@ -19,7 +19,8 @@
 namespace PKT {
     enum {
         GAMEPAD   = 0x01, MOUSE_REL = 0x02, MOUSE_ABS = 0x03, MOUSE_BTN = 0x04,
-        WHEEL     = 0x05, KEY       = 0x06, ALLOC_GP  = 0x10, FREE_GP   = 0x11,
+        WHEEL     = 0x05, KEY       = 0x06, STYLUS    = 0x07, TOUCH     = 0x08,
+        ALLOC_GP  = 0x10, FREE_GP   = 0x11,
         FLUSH     = 0x20, VR        = 0x30, DESTROY   = 0xFF
     };
 }
@@ -57,6 +58,9 @@ static DBusConnection* get_wivrn_dbus() {
 
 // ── Global file descriptors ────────────────────────────────────────────────────
 int kbm_fd = -1;
+int stylus_fd = -1;
+int touch_fd = -1;
+static uint16_t s_touchActiveMask = 0;
 std::map<uint8_t, int>         gp_fds;    // slot → uinput write fd
 std::map<uint8_t, std::string> gp_names;  // slot → device name (for sysfs lookup)
 
@@ -108,6 +112,112 @@ static bool ensure_kbm_fd() {
     }
     ioctl(kbm_fd, UI_DEV_CREATE);
     std::cerr << "[uinputBridge] KBM device created (lazy init)" << std::endl;
+    return true;
+}
+
+static bool ensure_stylus_fd() {
+    if (stylus_fd >= 0) return true;
+    stylus_fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (stylus_fd < 0) return false;
+
+    ioctl(stylus_fd, UI_SET_EVBIT, EV_SYN);
+    ioctl(stylus_fd, UI_SET_EVBIT, EV_KEY);
+    ioctl(stylus_fd, UI_SET_KEYBIT, BTN_TOOL_PEN);
+    ioctl(stylus_fd, UI_SET_KEYBIT, BTN_TOOL_RUBBER);
+    ioctl(stylus_fd, UI_SET_KEYBIT, BTN_TOUCH);
+    ioctl(stylus_fd, UI_SET_KEYBIT, BTN_STYLUS);
+    ioctl(stylus_fd, UI_SET_KEYBIT, BTN_STYLUS2);
+
+    ioctl(stylus_fd, UI_SET_EVBIT, EV_ABS);
+    ioctl(stylus_fd, UI_SET_ABSBIT, ABS_X);
+    ioctl(stylus_fd, UI_SET_ABSBIT, ABS_Y);
+    ioctl(stylus_fd, UI_SET_ABSBIT, ABS_PRESSURE);
+    ioctl(stylus_fd, UI_SET_ABSBIT, ABS_TILT_X);
+    ioctl(stylus_fd, UI_SET_ABSBIT, ABS_TILT_Y);
+    ioctl(stylus_fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT);
+
+    struct uinput_setup usetup = {};
+    snprintf(usetup.name, UINPUT_MAX_NAME_SIZE, "Nearcade Virtual Stylus");
+    usetup.id.bustype = BUS_USB;
+    usetup.id.vendor  = 0x1234;
+    usetup.id.product = 0x5679;
+    usetup.id.version = 1;
+    if (ioctl(stylus_fd, UI_DEV_SETUP, &usetup) < 0) {
+        close(stylus_fd); stylus_fd = -1;
+        return false;
+    }
+
+    auto setup_abs = [&](uint16_t code, int32_t minv, int32_t maxv, int32_t res) {
+        struct uinput_abs_setup abs_setup = {};
+        abs_setup.code = code;
+        abs_setup.absinfo.minimum = minv;
+        abs_setup.absinfo.maximum = maxv;
+        abs_setup.absinfo.resolution = res;
+        ioctl(stylus_fd, UI_ABS_SETUP, &abs_setup);
+    };
+    setup_abs(ABS_X,        0, 65535, 100);
+    setup_abs(ABS_Y,        0, 65535, 100);
+    setup_abs(ABS_PRESSURE, 0,  4095,   0);
+    setup_abs(ABS_TILT_X, -90,    90,  57);
+    setup_abs(ABS_TILT_Y, -90,    90,  57);
+
+    if (ioctl(stylus_fd, UI_DEV_CREATE) < 0) {
+        close(stylus_fd); stylus_fd = -1;
+        return false;
+    }
+    std::cerr << "[uinputBridge] Stylus device created (lazy init)" << std::endl;
+    return true;
+}
+
+static bool ensure_touch_fd() {
+    if (touch_fd >= 0) return true;
+    touch_fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (touch_fd < 0) return false;
+
+    ioctl(touch_fd, UI_SET_EVBIT, EV_SYN);
+    ioctl(touch_fd, UI_SET_EVBIT, EV_KEY);
+    ioctl(touch_fd, UI_SET_KEYBIT, BTN_TOUCH);
+
+    ioctl(touch_fd, UI_SET_EVBIT, EV_ABS);
+    ioctl(touch_fd, UI_SET_ABSBIT, ABS_X);
+    ioctl(touch_fd, UI_SET_ABSBIT, ABS_Y);
+    ioctl(touch_fd, UI_SET_ABSBIT, ABS_MT_SLOT);
+    ioctl(touch_fd, UI_SET_ABSBIT, ABS_MT_TRACKING_ID);
+    ioctl(touch_fd, UI_SET_ABSBIT, ABS_MT_POSITION_X);
+    ioctl(touch_fd, UI_SET_ABSBIT, ABS_MT_POSITION_Y);
+    ioctl(touch_fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT);
+
+    struct uinput_setup usetup = {};
+    snprintf(usetup.name, UINPUT_MAX_NAME_SIZE, "Nearcade Virtual Touch");
+    usetup.id.bustype = BUS_USB;
+    usetup.id.vendor  = 0x1234;
+    usetup.id.product = 0x567A;
+    usetup.id.version = 1;
+    if (ioctl(touch_fd, UI_DEV_SETUP, &usetup) < 0) {
+        close(touch_fd); touch_fd = -1;
+        return false;
+    }
+
+    auto setup_abs = [&](uint16_t code, int32_t minv, int32_t maxv, int32_t res) {
+        struct uinput_abs_setup abs_setup = {};
+        abs_setup.code = code;
+        abs_setup.absinfo.minimum = minv;
+        abs_setup.absinfo.maximum = maxv;
+        abs_setup.absinfo.resolution = res;
+        ioctl(touch_fd, UI_ABS_SETUP, &abs_setup);
+    };
+    setup_abs(ABS_X,             0, 65535, 100);
+    setup_abs(ABS_Y,             0, 65535, 100);
+    setup_abs(ABS_MT_SLOT,       0,     9,   0);
+    setup_abs(ABS_MT_TRACKING_ID,0, 65535,   0);
+    setup_abs(ABS_MT_POSITION_X, 0, 65535, 100);
+    setup_abs(ABS_MT_POSITION_Y, 0, 65535, 100);
+
+    if (ioctl(touch_fd, UI_DEV_CREATE) < 0) {
+        close(touch_fd); touch_fd = -1;
+        return false;
+    }
+    std::cerr << "[uinputBridge] Touch device created (lazy init)" << std::endl;
     return true;
 }
 
@@ -653,6 +763,61 @@ Napi::Value SubmitInputPacket(const Napi::CallbackInfo& info) {
             break;
         }
 
+        // ── STYLUS ────────────────────────────────────────────────────────────
+        case PKT::STYLUS: {
+            if (buffer.Length() < 9 || !ensure_stylus_fd()) break;
+            uint8_t flags = data[1];
+            uint16_t nx = *reinterpret_cast<uint16_t*>(&data[2]);
+            uint16_t ny = *reinterpret_cast<uint16_t*>(&data[4]);
+            uint16_t pres = *reinterpret_cast<uint16_t*>(&data[6]);
+            int8_t tx = (buffer.Length() >= 10) ? static_cast<int8_t>(data[8]) : 0;
+            int8_t ty = (buffer.Length() >= 10) ? static_cast<int8_t>(data[9]) : 0;
+            int inRange = (flags & 0x01) ? 1 : 0;
+            int touch   = (flags & 0x02) ? 1 : 0;
+            int barrel  = (flags & 0x04) ? 1 : 0;
+            int eraser  = (flags & 0x08) ? 1 : 0;
+            emit(stylus_fd, EV_KEY, BTN_TOOL_PEN,    (inRange && !eraser) ? 1 : 0);
+            emit(stylus_fd, EV_KEY, BTN_TOOL_RUBBER, (inRange && eraser)  ? 1 : 0);
+            emit(stylus_fd, EV_KEY, BTN_TOUCH,       touch);
+            emit(stylus_fd, EV_KEY, BTN_STYLUS,      barrel);
+            if (inRange) {
+                emit(stylus_fd, EV_ABS, ABS_X,        nx);
+                emit(stylus_fd, EV_ABS, ABS_Y,        ny);
+                emit(stylus_fd, EV_ABS, ABS_PRESSURE, pres);
+                emit(stylus_fd, EV_ABS, ABS_TILT_X,   tx);
+                emit(stylus_fd, EV_ABS, ABS_TILT_Y,   ty);
+            }
+            syn(stylus_fd);
+            break;
+        }
+
+        // ── MULTI-TOUCHSCREEN ─────────────────────────────────────────────────
+        case PKT::TOUCH: {
+            if (buffer.Length() < 7 || !ensure_touch_fd()) break;
+            uint8_t slot = data[1] % 10;
+            uint8_t mode = data[2]; // 0=up, 1=down, 2=move
+            uint16_t nx = *reinterpret_cast<uint16_t*>(&data[3]);
+            uint16_t ny = *reinterpret_cast<uint16_t*>(&data[5]);
+            emit(touch_fd, EV_ABS, ABS_MT_SLOT, slot);
+            if (mode == 0) {
+                emit(touch_fd, EV_ABS, ABS_MT_TRACKING_ID, -1);
+                s_touchActiveMask &= ~(1u << slot);
+                if (s_touchActiveMask == 0) emit(touch_fd, EV_KEY, BTN_TOUCH, 0);
+            } else {
+                if (mode == 1) {
+                    emit(touch_fd, EV_ABS, ABS_MT_TRACKING_ID, slot + 1);
+                    s_touchActiveMask |= (1u << slot);
+                    emit(touch_fd, EV_KEY, BTN_TOUCH, 1);
+                }
+                emit(touch_fd, EV_ABS, ABS_MT_POSITION_X, nx);
+                emit(touch_fd, EV_ABS, ABS_MT_POSITION_Y, ny);
+                emit(touch_fd, EV_ABS, ABS_X, nx);
+                emit(touch_fd, EV_ABS, ABS_Y, ny);
+            }
+            syn(touch_fd);
+            break;
+        }
+
         // ── DESTROY ALL ───────────────────────────────────────────────────────
         case PKT::DESTROY: {
             for (auto& [slot, fd] : gp_fds) {
@@ -665,6 +830,17 @@ Napi::Value SubmitInputPacket(const Napi::CallbackInfo& info) {
                 ioctl(kbm_fd, UI_DEV_DESTROY);
                 close(kbm_fd);
                 kbm_fd = -1;
+            }
+            if (stylus_fd >= 0) {
+                ioctl(stylus_fd, UI_DEV_DESTROY);
+                close(stylus_fd);
+                stylus_fd = -1;
+            }
+            if (touch_fd >= 0) {
+                ioctl(touch_fd, UI_DEV_DESTROY);
+                close(touch_fd);
+                touch_fd = -1;
+                s_touchActiveMask = 0;
             }
             {
                 std::lock_guard<std::mutex> lk(g_rumbleMtx);
@@ -681,6 +857,8 @@ Napi::Value SubmitInputPacket(const Napi::CallbackInfo& info) {
 // ── N-API: explicit destroy (called from JS destroy()) ───────────────────────
 Napi::Value DestroyDevice(const Napi::CallbackInfo& info) {
     if (kbm_fd >= 0) { ioctl(kbm_fd, UI_DEV_DESTROY); close(kbm_fd); kbm_fd = -1; }
+    if (stylus_fd >= 0) { ioctl(stylus_fd, UI_DEV_DESTROY); close(stylus_fd); stylus_fd = -1; }
+    if (touch_fd >= 0) { ioctl(touch_fd, UI_DEV_DESTROY); close(touch_fd); touch_fd = -1; s_touchActiveMask = 0; }
     for (auto& [slot, fd] : gp_fds) { ioctl(fd, UI_DEV_DESTROY); close(fd); }
     gp_fds.clear();
     gp_names.clear();

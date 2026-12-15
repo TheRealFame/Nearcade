@@ -3541,6 +3541,7 @@
       Tap to activate gamepad<br>
       <span style="font-size:9px;color:var(--muted2);">(Required once by browser)</span>
     </div>
+    <button id="overlayExitBtn" onclick="if(window.electronAPI){window.electronAPI.backToDashboard();}else if(window.AndroidClipboard&&typeof window.AndroidClipboard.backToDashboard==='function'){window.AndroidClipboard.backToDashboard();}else{window.location.href='/';}" style="margin-top:8px;padding:7px 18px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#f87171;font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;">Exit</button>
   </div>
 
   <!-- ════ IMMERSIVE / FULLSCREEN PROMPT ════ -->

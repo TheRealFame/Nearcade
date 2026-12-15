@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nearcade vs Moonlight &amp; Sunshine — Browser-Ready Co-Op Alternative</title>
+  <meta name="description" content="Compare Nearcade vs Moonlight and Sunshine. Stream local co-op games to friends in any web browser without port forwarding, VPNs, or client pairing.">
+  <link rel="canonical" href="https://nearcade.cutefame.net/moonlight-alternative">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Nearcade vs Moonlight &amp; Sunshine — No-Client Couch Co-Op">
+  <meta property="og:description" content="Play local multiplayer games online without making friends install Moonlight or configure Tailscale/port forwarding.">
+  <meta property="og:url" content="https://nearcade.cutefame.net/moonlight-alternative">
+  <meta property="og:image" content="https://nearcade.cutefame.net/Nearcade.png">
+  <meta name="theme-color" content="#ff5d3d">
+  <link rel="icon" type="image/png" href="Nearcade.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root { --bg: #090a0c; --surface: #171a1f; --accent: #ff5d3d; --text: #f3f5f8; --muted: #98a2b3; --border: rgba(255,255,255,0.08); }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Outfit', sans-serif; background: var(--bg); color: var(--text); line-height: 1.65; }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 48px 24px 80px; }
+    .nav { display: flex; justify-content: space-between; align-items: center; margin-bottom: 48px; }
+    .nav a { color: var(--muted); text-decoration: none; font-weight: 600; font-size: 14px; }
+    .nav a:hover { color: var(--text); }
+    .badge { display: inline-block; padding: 6px 12px; border-radius: 999px; background: rgba(255,93,61,0.14); color: var(--accent); font-size: 12px; font-weight: 700; margin-bottom: 16px; }
+    h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.1; letter-spacing: -0.04em; margin-bottom: 18px; }
+    .lead { font-size: 18px; color: var(--muted); margin-bottom: 36px; }
+    table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; margin-bottom: 40px; }
+    th, td { padding: 14px 18px; text-align: left; border-bottom: 1px solid var(--border); font-size: 15px; }
+    th { background: rgba(255,255,255,0.03); font-weight: 700; }
+    td.yes { color: #34d399; font-weight: 700; }
+    td.no { color: #f87171; font-weight: 600; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; margin-bottom: 44px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 22px; }
+    .card h2 { font-size: 18px; margin-bottom: 8px; }
+    .card p { color: var(--muted); font-size: 14px; }
+    .cta { display: inline-block; background: var(--accent); color: #fff; padding: 14px 26px; border-radius: 10px; font-weight: 700; text-decoration: none; }
+    footer { margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    footer a { color: var(--muted); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="nav">
+      <a href="/">← Nearcade Home</a>
+      <div style="display:flex; gap:18px;">
+        <a href="/parsec-alternative">Nearcade vs Parsec</a>
+        <a href="/arcade">Open Arcade</a>
+      </div>
+    </nav>
+
+    <span class="badge">Moonlight &amp; Sunshine Alternative</span>
+    <h1>Nearcade vs Moonlight: Multi-Player Co-Op Without Client Setup</h1>
+    <p class="lead">Moonlight + Sunshine is great for solo remote desktop over a VPN, but hard to set up for casual friends. Nearcade is built specifically for multi-guest couch co-op directly in a web browser.</p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Feature</th>
+          <th>Nearcade</th>
+          <th>Moonlight + Sunshine</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>Browser viewer (no client download needed)</td><td class="yes">Yes</td><td class="no">No (Requires Moonlight client)</td></tr>
+        <tr><td>No router port forwarding or VPN required</td><td class="yes">Yes (Built-in tunnels &amp; P2P)</td><td class="no">No (Needs UPnP, ports, or Tailscale)</td></tr>
+        <tr><td>Per-guest controller slots &amp; PIN lobby</td><td class="yes">Yes (Multi-player native)</td><td class="no">Single-user pairing model</td></tr>
+        <tr><td>Headless background Auto-Host sandboxes</td><td class="yes">Yes</td><td class="no">Takes over main display</td></tr>
+        <tr><td>Voice chat &amp; session chat built in</td><td class="yes">Yes</td><td class="no">No</td></tr>
+      </tbody>
+    </table>
+
+    <div class="cards">
+      <div class="card">
+        <h2>One Link, Instant Play</h2>
+        <p>No IP addresses, PIN pairing menus, or Tailscale installs. Built-in Cloudflare, zrok, and VPS SFU relays handle NAT traversal automatically.</p>
+      </div>
+      <div class="card">
+        <h2>Made for Groups</h2>
+        <p>Up to multiple friends join the same game simultaneously with isolated virtual controllers, voice chat, and touch overlays on phones.</p>
+      </div>
+      <div class="card">
+        <h2>Keep Using Your PC</h2>
+        <p>Launch a game in Nearcade Auto-Host on Linux and let friends play in an isolated virtual display while you use your desktop.</p>
+      </div>
+    </div>
+
+    <div style="display:flex; align-items:center; gap:18px; flex-wrap:wrap;">
+      <a href="https://github.com/TheRealFame/Nearcade" class="cta">Download Nearcade on GitHub</a>
+      <a href="https://alternativeto.net/software/nearcade/about/?utm_source=badge&utm_medium=referral" target="_blank">
+        <img src="https://alternativeto.net/static/badges/badge-compact-dark.svg"
+             alt="Nearcade | AlternativeTo"
+             width="171" height="58"
+             style="width: 171px; height: 58px;" />
+      </a>
+    </div>
+
+    <footer>
+      <span>Nearcade • Free Moonlight Alternative</span>
+      <div style="display:flex; gap:16px;">
+        <a href="/">Home</a>
+        <a href="/arcade">Live Arcade</a>
+        <a href="/parsec-alternative">Parsec Alternative</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

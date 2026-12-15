@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Nearcade Web — Viewer</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0d1117; color: #e2e8f0; font-family: system-ui, sans-serif; display: flex; flex-direction: column; }
+    .bar {
+      padding: 8px 12px; background: #161b26; border-bottom: 1px solid #263044; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px;
+    }
+    .badge { padding: 3px 8px; border-radius: 999px; background: #1f2937; color: #38bdf8; font-weight: 600; }
+    .wrap { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: hidden; }
+    video, #fallbackCanvas { position: absolute; inset: 8px; width: calc(100% - 16px); height: calc(100% - 16px); object-fit: contain; display: block; background: #05070c; border: 1px solid #2c384e; border-radius: 8px; }
+    #fallbackCanvas { display: none; }
+    .touch {
+      display: flex; gap: 6px; align-items: center; padding: 6px 12px; flex-shrink: 0;
+      background: #121722; border-top: 1px solid #263044; font-size: 11px; color: #94a3b8; justify-content: space-between; flex-wrap: wrap;
+    }
+    .dpad { display: flex; gap: 4px; }
+    .btn { background: #1f2937; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 6px 10px; font-weight: 600; cursor: pointer; user-select: none; }
+    .btn:active { background: #38bdf8; color: #05070c; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <div>
+      <strong>Room:</strong> <span id="roomCode">DEMO</span>
+      <span class="badge" id="statusBadge">Connecting...</span>
+      <span style="margin-left:8px;">Slot: <strong id="slotEl">-</strong></span>
+      <button class="btn" id="claimP2Btn" style="display:none;padding:2px 6px;font-size:11px;margin-left:4px;">Take Over P2</button>
+      <span style="margin-left:8px;">Input: <strong id="inputStateEl">closed</strong></span>
+      <span style="margin-left:8px;">Video: <strong id="videoStatsEl">waiting</strong></span>
+      <span style="margin-left:8px;">RTT: <strong id="rttEl">-</strong></span>
+    </div>
+    <button class="btn" id="unmuteBtn">Click to Unmute Audio</button>
+  </div>
+  <div class="wrap">
+    <video id="remoteVideo" autoplay playsinline muted></video>
+    <canvas id="fallbackCanvas"></canvas>
+  </div>
+  <div class="touch">
+    <div>Click here &amp; use <strong>WASD / Arrows + Space</strong> or a <strong>Gamepad</strong>:</div>
+    <div class="dpad">
+      <button class="btn" data-dir="left">◀</button>
+      <button class="btn" data-dir="up">▲</button>
+      <button class="btn" data-dir="down">▼</button>
+      <button class="btn" data-dir="right">▶</button>
+      <button class="btn" data-dir="action">DASH</button>
+    </div>
+  </div>
+
+  <script src="./signal.js"></script>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const ROOM = (params.get('room') || 'DEMO').toUpperCase();
+    document.getElementById('roomCode').textContent = ROOM;
+
+    const video = document.getElementById('remoteVideo');
+    const fallbackCanvas = document.getElementById('fallbackCanvas');
+    const fallbackCtx = fallbackCanvas.getContext('2d');
+    let dcFrames = 0;
+    let dcFallbackActive = false;
+    const statusBadge = document.getElementById('statusBadge');
+    const slotEl = document.getElementById('slotEl');
+    const claimP2Btn = document.getElementById('claimP2Btn');
+    const inputStateEl = document.getElementById('inputStateEl');
+    const videoStatsEl = document.getElementById('videoStatsEl');
+    const rttEl = document.getElementById('rttEl');
+    const unmuteBtn = document.getElementById('unmuteBtn');
+
+    unmuteBtn.onclick = () => {
+      video.muted = false;
+      video.play().catch(() => {});
+      unmuteBtn.textContent = 'Audio Unmuted';
+    };
+
+    const ws = window.createNearcadeWebSignal(ROOM);
+    let pc = null;
+    let inputChannel = null;
+    let remoteStream = null;
+    let pendingIce = [];
+    let remoteSet = false;
+
+    const ENABLE_SLOT_TAKEOVER = false;
+    claimP2Btn.onclick = () => {
+      if (ENABLE_SLOT_TAKEOVER && ws.readyState === 1) ws.send(JSON.stringify({ type: 'claim-slot', slot: 1 }));
+    };
+
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'join-viewer', room: ROOM }));
+    ws.onmessage = async (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'viewer-ready') {
+        statusBadge.textContent = msg.hostOnline ? 'Host Found — Negotiating...' : 'Waiting for Host...';
+      } else if (msg.type === 'host-online') {
+        statusBadge.textContent = 'Host Online — Negotiating...';
+      } else if (msg.type === 'host-offline') {
+        statusBadge.textContent = 'Host Disconnected';
+      } else if (msg.type === 'offer') {
+        const s = msg.slot || 1;
+        slotEl.textContent = `P${s + 1}`;
+        claimP2Btn.style.display = (ENABLE_SLOT_TAKEOVER && s > 1) ? 'inline-block' : 'none';
+        await handleOffer(msg.sdp);
+      } else if (msg.type === 'slot-assigned') {
+        const s = msg.slot || 1;
+        slotEl.textContent = `P${s + 1}`;
+        claimP2Btn.style.display = (ENABLE_SLOT_TAKEOVER && s > 1) ? 'inline-block' : 'none';
+      } else if (msg.type === 'ice' && msg.candidate) {
+        if (pc && remoteSet) {
+          await pc.addIceCandidate(msg.candidate).catch(() => {});
+        } else {
+          pendingIce.push(msg.candidate);
+        }
+      }
+    };
+
+    async function handleOffer(sdp) {
+      if (pc) pc.close();
+      pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+      inputChannel = null;
+      remoteSet = false;
+      pendingIce = [];
+      remoteStream = new MediaStream();
+      video.srcObject = remoteStream;
+
+      pc.ondatachannel = (ev) => {
+        if (ev.channel.label === 'orp-input') {
+          inputChannel = ev.channel;
+          inputChannel.onopen = () => { inputStateEl.textContent = 'open'; inputStateEl.style.color = '#34d399'; };
+          inputChannel.onclose = () => { inputStateEl.textContent = 'closed'; inputStateEl.style.color = '#f87171'; };
+        } else if (ev.channel.label === 'orp-fallback-video') {
+          ev.channel.binaryType = 'arraybuffer';
+          ev.channel.onmessage = async (m) => {
+            if (video.videoWidth > 0) return; // Prefer native WebRTC video when working
+            try {
+              const bmp = await createImageBitmap(new Blob([m.data], { type: 'image/jpeg' }));
+              if (fallbackCanvas.width !== bmp.width || fallbackCanvas.height !== bmp.height) {
+                fallbackCanvas.width = bmp.width;
+                fallbackCanvas.height = bmp.height;
+              }
+              fallbackCanvas.style.display = 'block';
+              video.style.display = 'none';
+              fallbackCtx.drawImage(bmp, 0, 0);
+              bmp.close();
+              dcFrames++;
+              dcFallbackActive = true;
+            } catch (_) {}
+          };
+        }
+      };
+
+      pc.ontrack = (ev) => {
+        remoteStream.addTrack(ev.track);
+        ev.track.onunmute = () => {
+          video.play().catch(() => {});
+        };
+        if (video.srcObject !== remoteStream) video.srcObject = remoteStream;
+        if (video.paused) video.play().catch(() => {});
+        statusBadge.textContent = 'Live P2P Stream';
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+          statusBadge.textContent = `WebRTC: ${pc.connectionState}`;
+        }
+      };
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) ws.send(JSON.stringify({ type: 'ice', candidate: ev.candidate }));
+      };
+
+      await pc.setRemoteDescription({ type: 'offer', sdp });
+      remoteSet = true;
+      while (pendingIce.length > 0) {
+        await pc.addIceCandidate(pendingIce.shift()).catch(() => {});
+      }
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      ws.send(JSON.stringify({ type: 'answer', sdp: answer.sdp }));
+    }
+
+    let lastFrames = 0;
+    setInterval(async () => {
+      if (!pc) return;
+      let rxBytes = 0;
+      let rxDec = 0;
+      try {
+        const stats = await pc.getStats();
+        stats.forEach((r) => {
+          if (r.type === 'candidate-pair' && r.state === 'succeeded' && typeof r.currentRoundTripTime === 'number') {
+            rttEl.textContent = `${Math.round(r.currentRoundTripTime * 1000)} ms`;
+          }
+          if (r.type === 'inbound-rtp' && r.kind === 'video') {
+            rxBytes += r.bytesReceived || 0;
+            rxDec += r.framesDecoded || 0;
+          }
+        });
+      } catch (_) {}
+      const q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
+      if (q) {
+        const fps = Math.max(0, q.totalVideoFrames - lastFrames);
+        lastFrames = q.totalVideoFrames;
+        if (video.videoWidth > 0) {
+          fallbackCanvas.style.display = 'none';
+          video.style.display = 'block';
+          dcFallbackActive = false;
+          videoStatsEl.textContent = `${video.videoWidth}x${video.videoHeight} (${fps}fps)`;
+          videoStatsEl.style.color = fps > 0 ? '#34d399' : '#fbbf24';
+        } else if (dcFallbackActive) {
+          videoStatsEl.textContent = `${fallbackCanvas.width}x${fallbackCanvas.height} (${dcFrames}fps DC)`;
+          videoStatsEl.style.color = dcFrames > 0 ? '#34d399' : '#fbbf24';
+          dcFrames = 0;
+        } else {
+          videoStatsEl.textContent = `no frames (rx ${Math.round(rxBytes / 1024)}KB, dec ${rxDec})`;
+          videoStatsEl.style.color = '#f87171';
+        }
+      }
+    }, 1000);
+
+    const keys = new Set();
+    const touchState = { left: false, right: false, up: false, down: false, action: false };
+    window.addEventListener('keydown', (e) => keys.add(e.code));
+    window.addEventListener('keyup', (e) => keys.delete(e.code));
+
+    document.querySelectorAll('[data-dir]').forEach((btn) => {
+      const dir = btn.dataset.dir;
+      const setOn = () => { touchState[dir] = true; };
+      const setOff = () => { touchState[dir] = false; };
+      btn.addEventListener('pointerdown', setOn);
+      btn.addEventListener('pointerup', setOff);
+      btn.addEventListener('pointerleave', setOff);
+    });
+
+    // Use Worker-free 60Hz interval + rAF so input stays responsive even in split/background
+    setInterval(() => {
+      if (!inputChannel || inputChannel.readyState !== 'open') return;
+      let lx = 0, ly = 0, buttons = 0;
+      if (keys.has('KeyA') || keys.has('ArrowLeft') || touchState.left) lx -= 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight') || touchState.right) lx += 1;
+      if (keys.has('KeyW') || keys.has('ArrowUp') || touchState.up) ly -= 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown') || touchState.down) ly += 1;
+      if (keys.has('Space') || touchState.action) buttons |= 1;
+      if (keys.has('Enter')) buttons |= (1 << 9); // Start button
+
+      const gp = navigator.getGamepads ? navigator.getGamepads()[0] : null;
+      if (gp) {
+        if (Math.abs(gp.axes[0] || 0) > 0.15) lx = gp.axes[0];
+        if (Math.abs(gp.axes[1] || 0) > 0.15) ly = gp.axes[1];
+        if (gp.buttons[0] && gp.buttons[0].pressed) buttons |= 1;
+        if (gp.buttons[9] && gp.buttons[9].pressed) buttons |= (1 << 9);
+      }
+
+      inputChannel.send(JSON.stringify({ type: 'gamepad', lx, ly, buttons }));
+    }, 16);
+  </script>
+</body>
+</html>

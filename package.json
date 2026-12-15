@@ -1,6 +1,6 @@
 {
   "name": "Nearcade",
-  "version": "3.0.8",
+  "version": "3.0.9",
   "author": "Fame <support@cutefame.net>",
   "description": "Browser-based game streaming host",
   "main": "src/electron/electron-main.js",
@@ -164,6 +164,14 @@
       "artifactName": "Nearcade-Linux.${ext}"
     },
     "deb": {
+      "afterInstall": "build/deb-after-install.sh",
+      "afterRemove": "build/deb-after-remove.sh"
+    },
+    "rpm": {
+      "afterInstall": "build/deb-after-install.sh",
+      "afterRemove": "build/deb-after-remove.sh"
+    },
+    "pacman": {
       "afterInstall": "build/deb-after-install.sh",
       "afterRemove": "build/deb-after-remove.sh"
     }

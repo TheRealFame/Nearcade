@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Nearcade
+Comment=Host local co-op games for browser guests
+Exec=nearcade %U
+Icon=io.github.therealfame.Nearcade
+Terminal=false
+Type=Application
+Categories=Game;Network;
+StartupWMClass=Nearcade

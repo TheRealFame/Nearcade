@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nearcade Game Instances — Always-On Couch Co-Op Hosts</title>
+  <meta name="description" content="Browse active headless Nearcade Auto-Host game instances and join directly from your browser.">
+  <meta name="theme-color" content="#ff5d3d">
+  <link rel="icon" type="image/png" href="Nearcade.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root { --bg: #090a0c; --surface: #171a1f; --accent: #ff5d3d; --text: #f3f5f8; --muted: #98a2b3; --border: rgba(255,255,255,0.08); }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Outfit', sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 40px 24px 80px; }
+    .nav { display: flex; justify-content: space-between; align-items: center; margin-bottom: 40px; }
+    .nav a { color: var(--muted); text-decoration: none; font-weight: 600; font-size: 14px; }
+    .nav a:hover { color: var(--text); }
+    .hdr { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 28px; }
+    h1 { font-size: clamp(28px, 4vw, 42px); letter-spacing: -0.03em; }
+    .sub { color: var(--muted); font-size: 15px; margin-top: 6px; }
+    .pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); font-size: 12px; font-weight: 600; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #34d399; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; }
+    .title { font-size: 17px; font-weight: 700; }
+    .meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .join { display: inline-block; text-align: center; background: var(--accent); color: #fff; text-decoration: none; padding: 10px 16px; border-radius: 8px; font-weight: 700; font-size: 14px; }
+    .empty { background: var(--surface); border: 1px dashed var(--border); border-radius: 14px; padding: 48px 24px; text-align: center; color: var(--muted); grid-column: 1 / -1; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="nav">
+      <a href="/">← Nearcade Home</a>
+      <div style="display:flex; gap:18px;">
+        <a href="/arcade">Public Arcade</a>
+        <a href="/parsec-alternative">Parsec Alternative</a>
+      </div>
+    </nav>
+
+    <div class="hdr">
+      <div>
+        <h1>Game Instances</h1>
+        <p class="sub">Active sandboxed Nearcade Auto-Host sessions ready to join from your browser.</p>
+      </div>
+      <div class="pill"><span class="dot"></span><span id="liveCount">Checking instances...</span></div>
+    </div>
+
+    <div id="instancesGrid" class="grid">
+      <div class="empty">Loading active game instances...</div>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = 'https://nearcade.cutefame.net/api/arcade/sessions';
+    async function loadInstances() {
+      const grid = document.getElementById('instancesGrid');
+      const countEl = document.getElementById('liveCount');
+      try {
+        const res = await fetch(API_BASE);
+        const list = res.ok ? await res.json() : [];
+        countEl.textContent = `${list.length} Live Instance${list.length === 1 ? '' : 's'}`;
+        if (!Array.isArray(list) || list.length === 0) {
+          grid.innerHTML = '<div class="empty">No active game instances right now. Start an Auto-Host session in Nearcade to list it here.</div>';
+          return;
+        }
+        grid.innerHTML = list.map(s => `
+          <div class="card">
+            <div>
+              <div class="title">${(s.game || 'Game Instance').replace(/</g, '&lt;')}</div>
+              <div class="meta">${s.players || 1}/${s.maxPlayers || 4} Players · ${s.os || 'Linux'} · ${s.codecType || 'WebCodecs'}</div>
+            </div>
+            <a class="join" href="${s.url || '#'}" target="_blank" rel="noopener">Join in Browser</a>
+          </div>
+        `).join('');
+      } catch (_) {
+        countEl.textContent = 'Offline';
+        grid.innerHTML = '<div class="empty">Unable to reach instance directory right now.</div>';
+      }
+    }
+    loadInstances();
+    setInterval(loadInstances, 15000);
+  </script>
+</body>
+</html>

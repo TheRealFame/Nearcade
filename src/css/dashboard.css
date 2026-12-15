@@ -129,8 +129,9 @@
     .lang-switcher {
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 6px;
-      padding: 0 8px;
+      padding: 0 10px;
       height: 32px;
       border-radius: 8px;
       background: transparent;
@@ -157,9 +158,11 @@
       font-weight: 600;
       cursor: pointer;
       outline: none;
-      padding: 0;
-      padding-right: 14px;
+      padding: 0 14px 0 0;
       margin: 0;
+      height: 20px;
+      text-align: left;
+      text-align-last: left;
       -webkit-appearance: none;
       appearance: none;
       field-sizing: content;
@@ -167,7 +170,7 @@
       background-repeat: no-repeat;
       background-position: right center;
       background-size: 9px 5px;
-      line-height: 1;
+      line-height: 20px;
       transition: color 0.2s;
     }
     #langSelect option {
@@ -1365,6 +1368,21 @@ html.handheld-mode .handheld-status-bar {
   color: var(--text);
   border-left: 1px solid rgba(255, 255, 255, 0.15);
   padding-left: 10px;
+}
+
+/* 16:10 Tablet & Handheld Optimization (1920x1200, 1680x1050, 1280x800, 2560x1600) */
+@media (min-aspect-ratio: 15/10) and (max-aspect-ratio: 17/10) and (min-width: 900px) {
+  .connect-container,
+  .settings-container {
+    max-width: 800px;
+    padding: 32px 40px 36px 40px;
+  }
+  #panel-virtualdisplay .connect-container {
+    max-width: 920px;
+  }
+  #panel-virtualdisplay .connect-card {
+    padding: 18px 20px;
+  }
 }
 
 /* Handheld & TV Layout Adjustments (Optimized for 16:10 and 16:9 Aspect Ratios, e.g. 1280x800 Steam Deck, 1280x720, 1080p TVs) */

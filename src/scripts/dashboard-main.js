@@ -341,6 +341,12 @@ function switchTab(name) {
     syncSettingsUI();
     if (typeof pollGpuInfo === 'function') pollGpuInfo(false);
   }
+  if (name === 'virtualdisplay' && typeof loadVirtualDisplaysTab === 'function') {
+    loadVirtualDisplaysTab();
+  }
+  if (name === 'companion-display' && typeof loadCompanionDisplayTab === 'function') {
+    loadCompanionDisplayTab();
+  }
 
   const versionDisplay = document.getElementById('version-display');
   if (versionDisplay) {
@@ -349,6 +355,11 @@ function switchTab(name) {
 
   const gamesTab = document.getElementById('gamesTab');
   if (gamesTab) gamesTab.style.display = (name === 'connect') ? 'flex' : 'none';
+
+  const docsFloatBtn = document.getElementById('docsFloatBtn');
+  if (docsFloatBtn) {
+    docsFloatBtn.style.display = (name === 'containers') ? 'none' : 'flex';
+  }
 
   if (name === 'arcade') {
     const arcadeFrame = document.querySelector('#panel-arcade iframe');
@@ -901,6 +912,7 @@ function syncSettingsUI() {
   document.getElementById('settingTrackVrMode')?.classList.toggle('on', !!appConfig.vrMode);
   document.getElementById('settingTrackHidMaestro')?.classList.toggle('on', !!appConfig.hidmaestro);
   document.getElementById('settingTrackTray')?.classList.toggle('on', appConfig.tray !== false);
+  document.getElementById('settingTrackStartMinimized')?.classList.toggle('on', !!appConfig.startMinimized);
   document.getElementById('settingTrackCheckForUpdates')?.classList.toggle('on', appConfig.checkForUpdates !== false);
   document.getElementById('settingTrackAlwaysOnTop')?.classList.toggle('on', !!appConfig.alwaysOnTop);
   document.getElementById('settingTrackSystemAccent')?.classList.toggle('on', appConfig.useSystemAccent === true);
@@ -1140,6 +1152,36 @@ function closeTunnelGrid() {
   container.classList.remove('open');
 }
 
+async function loadAutoStartSetting() {
+  const tr = document.getElementById('settingTrackAutoStart');
+  if (!tr) return;
+  try {
+    const res = await fetch('/api/app-autostart');
+    const data = await res.json();
+    if (data && data.ok) tr.classList.toggle('on', !!data.enabled);
+  } catch (_) {}
+}
+
+async function toggleAutoStart() {
+  const tr = document.getElementById('settingTrackAutoStart');
+  const next = !(tr && tr.classList.contains('on'));
+  try {
+    const res = await fetch('/api/app-autostart', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next })
+    });
+    const data = await res.json();
+    if (data && data.ok && tr) tr.classList.toggle('on', !!data.enabled);
+  } catch (_) {}
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', loadAutoStartSetting);
+} else {
+  loadAutoStartSetting();
+}
+
 function toggleAppSetting(key) {
   if (['tray', 'hwDecode', 'discordRPC', 'rumble', 'checkForUpdates', 'useSystemAccent', 'useNativeTheme', 'windowsExperimental', 'vrMode'].includes(key)) {
     appConfig[key] = !appConfig[key];
@@ -1321,7 +1363,21 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   const savedLang = localStorage.getItem('ns_lang') || navigator.language.split('-')[0] || 'en';
-  if (langSelect) langSelect.value = savedLang;
+  if (langSelect) {
+    langSelect.value = savedLang;
+    const fitLangSelect = () => {
+      try {
+        const opt = langSelect.options[langSelect.selectedIndex];
+        if (!opt) return;
+        const c = document.createElement('canvas').getContext('2d');
+        const cs = getComputedStyle(langSelect);
+        c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        langSelect.style.width = `${Math.ceil(c.measureText(opt.text).width) + 16}px`;
+      } catch (_) {}
+    };
+    fitLangSelect();
+    langSelect.addEventListener('change', fitLangSelect);
+  }
 
   loadAndSyncSettings();
   checkFirstRun();
@@ -1665,3 +1721,43 @@ async function exitNearcadeApp() {
     }
   }
 }
+
+// ── Paired Companion Auto-Connect on Launch ──────────────────────────────
+document.addEventListener('DOMContentLoaded', async () => {
+  const token = localStorage.getItem('ns_device_token');
+  if (!token || localStorage.getItem('ns_auto_connect_vd') === '0') return;
+  if (navigator.userAgent.includes('Nearcade/') || !!window.electronAPI) return; // host Electron app
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      const base = (typeof resolveCompanionHostBase === 'function')
+        ? await resolveCompanionHostBase()
+        : ((typeof _getCompanionBaseUrl === 'function')
+          ? _getCompanionBaseUrl()
+          : (localStorage.getItem('ns_companion_host_url') || 'http://127.0.0.1:3000').replace(/\/+$/, ''));
+      const res = await fetch(`${base}/api/companions/session`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (!res.ok) break;
+      const data = await res.json();
+      if (data && data.ok && data.boundDisplay && localStorage.getItem('ns_companion_last_mode') !== 'main') {
+        if (!data.boundDisplay.active || !data.hosting || !data.streaming) {
+          await fetch(`${base}/api/companions/session/start-virtual`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify({ displayId: data.boundDisplay.id })
+          }).catch(() => {});
+        }
+        localStorage.setItem('ns_companion_last_mode', 'virtual');
+        window.location.href = (typeof _buildCompanionViewerUrl === 'function')
+          ? _buildCompanionViewerUrl('virtualDisplay=1')
+          : `${base}/?client=1&compat=1&virtualDisplay=1&deviceToken=${encodeURIComponent(token)}`;
+      }
+      return;
+    } catch (_) {
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+});

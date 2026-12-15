@@ -683,16 +683,6 @@
         <span class="btn-text">Community STUN</span>
       </button>
 
-      <button class="nav-btn host-only" onclick="switchTab('turnlist')" id="tab-turnlist">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-          stroke-linejoin="round">
-          <polyline points="21 8 21 21 3 21 3 8"></polyline>
-          <rect x="1" y="3" width="22" height="5"></rect>
-          <line x1="10" y1="12" x2="14" y2="12"></line>
-        </svg>
-        <span class="btn-text">Community TURN</span>
-      </button>
-
       <button class="nav-btn host-only" onclick="switchTab('containers')" id="tab-containers">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
           stroke-linejoin="round">
@@ -702,6 +692,26 @@
           <line x1="6" y1="18" x2="6.01" y2="18"></line>
         </svg>
         <span class="btn-text">Auto-Hosts</span>
+      </button>
+
+      <button class="nav-btn host-only" onclick="switchTab('virtualdisplay')" id="tab-virtualdisplay">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+          <path d="M8 21h8"></path>
+          <path d="M12 17v4"></path>
+          <path d="M9 10h6"></path>
+          <path d="M12 7v6"></path>
+        </svg>
+        <span class="btn-text">Virtual Display</span>
+      </button>
+
+      <button class="nav-btn" onclick="switchTab('companion-display')" id="tab-companion-display" style="display:none;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+          <line x1="8" y1="21" x2="16" y2="21"></line>
+          <line x1="12" y1="17" x2="12" y2="21"></line>
+        </svg>
+        <span class="btn-text">Host Displays</span>
       </button>
 
       <div class="spacer"></div>
@@ -727,7 +737,7 @@
       </button>
 
       <div class="sidebar-footer">
-        <button class="mobile-btn" onclick="document.getElementById('mobileLinkModal').classList.remove('gone'); document.getElementById('mobileLinkModal').classList.add('open'); startCompanionPairingGen();" title="Mobile Link">
+        <button id="sidebarMobileLinkBtn" class="mobile-btn" onclick="openCompanionPrimaryModal()" title="Mobile Link">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
             <line x1="10" y1="19" x2="14" y2="19"></line>
@@ -781,13 +791,13 @@
   
           <div class="companion-dock" id="companionDock">
             <!-- Add Button -->
-            <button id="pairNewDeviceBtn" onclick="document.getElementById('mobileAuthModal').classList.remove('gone'); document.getElementById('mobileAuthModal').classList.add('open'); startCompanionPairingAuth();" title="Pair Companion Device">
+            <button id="pairNewDeviceBtn" onclick="openCompanionPrimaryModal()" title="Companion Device">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 20px; height: 20px;">
                 <line x1="12" y1="5" x2="12" y2="19"></line>
                 <line x1="5" y1="12" x2="19" y2="12"></line>
               </svg>
             </button>
-            <div class="companion-dock-label" onclick="document.getElementById('mobileAuthModal').classList.remove('gone'); document.getElementById('mobileAuthModal').classList.add('open'); startCompanionPairingAuth();">Pair Companion Device</div>
+            <div class="companion-dock-label" id="companionDockLabel" onclick="openCompanionPrimaryModal()">Pair Companion Device</div>
             <div class="companion-dock-divider"></div>
             <!-- Dynamic Devices List Container -->
             <div id="companionDevicesList">
@@ -850,6 +860,19 @@
 
             <!-- TAB 1: Setup -->
             <div id="autohostTabSetup" class="autohost-tab-panel active">
+              <div class="autohost-card" id="topFreeGamesCard" style="margin-bottom: 14px;">
+                <div class="autohost-card-header" style="margin-bottom: 10px;">
+                  <div>
+                    <div class="autohost-card-title">Top 20 Free Games to Host</div>
+                    <div class="autohost-card-sub">Popular free-to-play co-op, party, and multiplayer picks. Click to install or download, then select below.</div>
+                  </div>
+                  <button type="button" id="topFreeGamesToggleBtn" class="autohost-btn-sm" onclick="toggleTopFreeGames()">Hide</button>
+                </div>
+                <div id="topFreeGamesGrid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; max-height: 270px; overflow-y: auto; padding-right: 4px;">
+                  <!-- Populated by renderTopFreeGames() -->
+                </div>
+              </div>
+
               <div class="autohost-card">
                 <div class="autohost-card-header">
                   <div>
@@ -867,6 +890,7 @@
 
                 <div class="autohost-search-row">
                   <input type="text" id="autoGameSearch" class="autohost-search-input" placeholder="Search installed games..." oninput="onAutoGameSearch(this.value)">
+                  <button type="button" class="autohost-btn-sm primary" onclick="openImportGameModal()">+ Add Game</button>
                   <button type="button" class="autohost-btn-sm" onclick="loadAutoHostGames(true)">Rescan Games</button>
                 </div>
 
@@ -899,6 +923,20 @@
                     <label style="font-size: 11px; color: var(--muted); font-weight: 600; text-transform: uppercase;">Terminal Launch Command</label>
                     <input type="text" id="autoCmd" placeholder="steam steam://rungameid/APPID (or any shell command)"
                       style="width: 100%; margin-top: 4px; padding: 8px 10px; background: #000; border: 1px solid var(--border); color: #fff; border-radius: 6px; font-family: monospace; font-size: 12px;">
+                  </div>
+
+                  <div class="autohost-row" style="padding: 6px 0 0; border-top: 1px solid var(--border);">
+                    <div class="autohost-row-info">
+                      <h4>Max Player Slots (This Session)</h4>
+                      <p>Maximum number of simultaneous remote controllers for this game.</p>
+                    </div>
+                    <div class="autohost-segmented-group" id="autoMaxPlayersGroup">
+                      <button type="button" class="autohost-segmented-btn" onclick="selectAutoMaxPlayers('1')">1P</button>
+                      <button type="button" class="autohost-segmented-btn" onclick="selectAutoMaxPlayers('2')">2P</button>
+                      <button type="button" class="autohost-segmented-btn active" onclick="selectAutoMaxPlayers('4')">4P</button>
+                      <button type="button" class="autohost-segmented-btn" onclick="selectAutoMaxPlayers('8')">8P</button>
+                    </div>
+                    <input type="hidden" id="autoMaxPlayers" value="4">
                   </div>
                 </div>
               </div>
@@ -993,10 +1031,11 @@
                   <!-- Viewport Screen -->
                   <div class="autohost-viewport-box" id="autoMonitorViewportBox">
                     <div class="autohost-viewport-placeholder" id="autoMonitorPlaceholder">
-                      <div style="font-size: 14px; font-weight: 600; color: var(--text);">Virtual Display Screen</div>
-                      <div style="max-width: 360px;">Headless game sessions run in isolated memory display (:99). Click the full screen icon above to interact via host.html.</div>
+                      <div id="autoMonitorPlaceholderTitle" style="font-size: 14px; font-weight: 600; color: var(--text);">Isolated Sandbox Display</div>
+                      <div id="autoMonitorPlaceholderSub" style="max-width: 380px; line-height: 1.45;">Headless sessions run in an isolated Xvfb display with hardware input protection. Launch to stream and preview live at 60 fps.</div>
                     </div>
                     <iframe id="autoMonitorIframe" src="" style="display: none; width: 100%; height: 100%; border: none;" allow="gamepad"></iframe>
+                    <img id="autoMonitorPreviewImg" alt="Sandbox Preview" style="display: none; width: 100%; height: 100%; object-fit: fill; background: #000; opacity: 0; transition: opacity 0.2s ease;" />
                   </div>
 
                   <!-- Viewport Stats -->
@@ -1013,8 +1052,8 @@
                       <div class="autohost-stat-val" id="autoMonitorViewers">0 Players</div>
                       <div class="autohost-stat-lbl">Connected Viewers</div>
                     </div>
-                    <div class="autohost-stat-tile">
-                      <div class="autohost-stat-val" id="autoMonitorTunnel">Default</div>
+                    <div class="autohost-stat-tile" style="min-width: 0;">
+                      <div class="autohost-stat-val" id="autoMonitorTunnel" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Default</div>
                       <div class="autohost-stat-lbl">Tunnel Relay</div>
                     </div>
                   </div>
@@ -1025,7 +1064,7 @@
                       <button type="button" id="autoMonitorLaunchBtn" class="autohost-btn-sm primary" onclick="launchSelectedMonitorSession()">Launch Session</button>
                       <button type="button" id="autoMonitorStopBtn" class="autohost-btn-sm danger" style="display: none;" onclick="killGame()">Stop Session</button>
                     </div>
-                    <button type="button" class="autohost-btn-sm" onclick="copyActiveArcadeLink()">Copy Arcade Share Link</button>
+                    <button type="button" id="autoMonitorShareBtn" class="autohost-btn-sm" style="display: none;" onclick="copyActiveArcadeLink()">Copy Arcade Share Link</button>
                   </div>
                 </div>
               </div>
@@ -1053,26 +1092,27 @@
 
                 <div class="autohost-row">
                   <div class="autohost-row-info">
-                    <h4>Max Player Slots</h4>
-                    <p>Maximum number of simultaneous remote controllers permitted.</p>
+                    <h4>Allow Controller &amp; Emulated KBM</h4>
+                    <p>Enable both gamepad and emulated keyboard/mouse input for all Auto-Host sessions.</p>
                   </div>
-                  <div class="autohost-segmented-group" id="autoMaxPlayersGroup">
-                    <button type="button" class="autohost-segmented-btn" onclick="selectAutoMaxPlayers('1')">1P</button>
-                    <button type="button" class="autohost-segmented-btn" onclick="selectAutoMaxPlayers('2')">2P</button>
-                    <button type="button" class="autohost-segmented-btn active" onclick="selectAutoMaxPlayers('4')">4P</button>
-                    <button type="button" class="autohost-segmented-btn" onclick="selectAutoMaxPlayers('8')">8P</button>
-                  </div>
-                  <input type="hidden" id="autoMaxPlayers" value="4">
-                </div>
-
-                <div class="autohost-row">
-                  <div class="autohost-row-info">
-                    <h4>Lock Session with Room PIN</h4>
-                    <p>Requires viewers to input your host PIN to join or spectate.</p>
-                  </div>
-                  <div class="toggle" id="autoPinToggle" onclick="this.classList.toggle('on')">
+                  <div class="toggle on" id="autoControllerKbmToggle" onclick="toggleAutoHostControllerKbm()">
                     <div class="toggle-thumb"></div>
                   </div>
+                </div>
+              </div>
+
+              <div class="autohost-card">
+                <div class="autohost-card-header">
+                  <div>
+                    <div class="autohost-card-title">Game Instances Domain</div>
+                    <div class="autohost-card-sub">Predefine a dedicated domain for your Auto-Host game instances (leave blank to use the active tunnel URL).</div>
+                  </div>
+                  <span id="autoInstanceDomainStatus" style="font-size: 11px; font-weight: 600;"></span>
+                </div>
+                <div style="display: flex; gap: 10px; align-items: center;">
+                  <input type="text" id="autoInstanceDomain" placeholder="e.g., instances.nearcade.cutefame.net"
+                    style="flex: 1; padding: 8px 10px; background: #000; border: 1px solid var(--border); color: #fff; border-radius: 6px; font-family: inherit; font-size: 12px;">
+                  <button type="button" class="autohost-btn-sm primary" onclick="saveAutoInstanceDomain()">Save Domain</button>
                 </div>
               </div>
 
@@ -1128,9 +1168,116 @@
                 <div class="autohost-pill-badge" id="autoTeleDisplay">Display: :99</div>
                 <div class="autohost-pill-badge" id="autoTeleAudio">Audio: NearcadeVirtual</div>
                 <div class="autohost-pill-badge" id="autoTeleTunnel">Tunnel: default</div>
-                <button type="button" id="autoTeleLinkBtn" class="autohost-btn-sm primary" style="display: none;" onclick="copyActiveArcadeLink()">Copy Arcade Link</button>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" id="panel-virtualdisplay">
+        <div class="connect-container" style="max-width: 880px;">
+          <h1>Virtual Display</h1>
+          <p class="sub">Create extended virtual monitors and bind them to paired companion devices over USB or LAN.</p>
+
+          <div class="connect-card" style="margin-bottom: 18px;">
+            <h2 style="margin-bottom: 12px;">Create Virtual Display</h2>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px;">
+              <input type="text" id="vdNameInput" value="FireHD10" placeholder="Display Name" style="background:#211f28; border:1px solid var(--border,#2a2833); border-radius:6px; padding:8px 10px; color:#fff;">
+              <select id="vdResPreset" onchange="onVdPresetChange(this.value)" style="background:#211f28; border:1px solid var(--border,#2a2833); border-radius:6px; padding:8px 10px; color:#fff;">
+                <option value="1920x1200" selected>1920x1200 (16:10)</option>
+                <option value="1920x1080">1920x1080 (16:9)</option>
+                <option value="2560x1600">2560x1600 (16:10)</option>
+                <option value="1280x800">1280x800 (16:10)</option>
+              </select>
+              <input type="number" id="vdWidthInput" value="1920" placeholder="Width" style="background:#211f28; border:1px solid var(--border,#2a2833); border-radius:6px; padding:8px 10px; color:#fff;">
+              <input type="number" id="vdHeightInput" value="1200" placeholder="Height" style="background:#211f28; border:1px solid var(--border,#2a2833); border-radius:6px; padding:8px 10px; color:#fff;">
+              <input type="number" id="vdFpsInput" value="60" placeholder="FPS" style="background:#211f28; border:1px solid var(--border,#2a2833); border-radius:6px; padding:8px 10px; color:#fff;">
+              <select id="vdPositionSelect" style="background:#211f28; border:1px solid var(--border,#2a2833); border-radius:6px; padding:8px 10px; color:#fff;">
+                <option value="right" selected>Right of Primary</option>
+                <option value="left">Left of Primary</option>
+                <option value="above">Above Primary</option>
+                <option value="below">Below Primary</option>
+              </select>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between;">
+              <div style="display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: var(--muted, #aaa);">
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="vdLoopbackOnly" checked> USB / Loopback Only (127.0.0.1)</label>
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="vdAllowInput" checked> Enable Touch / Mouse / Keyboard</label>
+              </div>
+              <button class="btn-connect" onclick="createVirtualDisplay()">Create Display</button>
+            </div>
+          </div>
+
+          <div class="connect-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+              <h2 style="margin:0;">Configured Virtual Displays</h2>
+              <button onclick="document.getElementById('mobileAuthModal').classList.remove('gone'); document.getElementById('mobileAuthModal').classList.add('open'); startCompanionPairingAuth();" style="background:rgba(255,255,255,0.08); color:#fff; border:1px solid var(--border,#2a2833); border-radius:6px; padding:6px 12px; font-size:12px; cursor:pointer;">Pair Device</button>
+            </div>
+            <div id="virtualDisplaysList" style="display:flex; flex-direction:column; gap:10px;"></div>
+          </div>
+
+          <div class="connect-card" id="vdLowLatencySetupCard" style="margin-top:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+              <div>
+                <h2 style="margin:0 0 4px 0;">Low-Latency USB &amp; Virtual Display Setup (Linux)</h2>
+                <div id="vdSetupStatusText" style="font-size:12px; color:var(--muted,#9aa0b4);">Checking vkms, DRM capture capability, and Android USB udev rules...</div>
+              </div>
+              <button id="vdSetupBtn" onclick="runVirtualDisplayLowLatencySetup()" style="background:var(--accent,#ff6b2b); color:#fff; border:none; border-radius:8px; padding:8px 14px; font-size:12px; font-weight:700; cursor:pointer;">Setup Low-Latency Capture &amp; USB</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" id="panel-companion-display">
+        <div class="connect-container" style="max-width: 820px;">
+          <h1>Host Displays</h1>
+          <p class="sub">Stream your paired host PC's main monitor or extend onto a virtual display.</p>
+
+          <div class="connect-card" style="margin-bottom: 18px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2 style="margin:0 0 4px 0;">Paired Host Status</h2>
+                <div id="companionHostStatusText" style="font-size:13px; color:var(--muted, #aaa);">Checking host connection...</div>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <button onclick="loadCompanionDisplayTab()" style="background:rgba(255,255,255,0.08); color:#fff; border:1px solid var(--border,#2a2833); border-radius:6px; padding:7px 12px; font-size:12px; cursor:pointer;">Refresh</button>
+                <button onclick="unpairFromHost()" style="background:rgba(239,68,68,0.15); color:#f87171; border:1px solid rgba(239,68,68,0.3); border-radius:6px; padding:7px 12px; font-size:12px; cursor:pointer;">Unpair</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="connect-card" style="margin-bottom: 18px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+              <div>
+                <h2 style="margin:0 0 6px 0;">Main Monitor</h2>
+                <p style="margin:0; font-size:13px; color:var(--muted, #aaa);">Mirror and control your host PC's primary desktop monitor in fullscreen.</p>
+              </div>
+              <button class="btn-connect" onclick="connectCompanionMainMonitor()">Connect Main Monitor</button>
+            </div>
+          </div>
+
+          <div class="connect-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+              <div>
+                <h2 style="margin:0 0 4px 0;">Virtual Display</h2>
+                <p style="margin:0; font-size:13px; color:var(--muted, #aaa);">Extend your host desktop to this device at native resolution.</p>
+              </div>
+              <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+                <label style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted, #aaa); cursor:pointer;">
+                  <input type="checkbox" id="companionAutoConnectVd" onchange="toggleCompanionAutoConnectVd(this.checked)">
+                  Auto-connect on launch
+                </label>
+                <label style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted, #aaa); cursor:pointer;" title="Subtle 1px pixel shift and idle dimming for OLED screens">
+                  <input type="checkbox" id="companionAntiBurnIn" onchange="toggleCompanionAntiBurnIn(this.checked)">
+                  Anti-burn-in (OLED)
+                </label>
+                <label style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted, #aaa); cursor:pointer;" title="Use relative trackpad gestures instead of direct touchscreen input">
+                  <input type="checkbox" id="companionTouchTrackpad" onchange="toggleCompanionTouchTrackpad(this.checked)">
+                  Trackpad mode
+                </label>
+              </div>
+            </div>
+            <div id="companionVirtualDisplaysList" style="display:flex; flex-direction:column; gap:10px;"></div>
           </div>
         </div>
       </div>
@@ -1161,32 +1308,7 @@
         </div>
       </div>
 
-      <div class="panel" id="panel-turnlist">
-        <div class="settings-container">
-          <h1>Community TURN Servers</h1>
-          <p class="sub">Browse and select public TURN servers hosted by the community.</p>
-
-          <div
-            style="background: rgba(255, 69, 58, 0.1); border-left: 4px solid #ff453a; padding: 12px; margin-bottom: 16px; border-radius: 4px; font-size: 13px; color: var(--text);">
-            <strong>What is a TURN server?</strong><br />
-            A TURN server is a high-bandwidth relay used by WebRTC when a direct Peer-to-Peer connection fails. <b>It
-              routes ALL of your video, audio, and game input traffic.</b><br /><br />
-            <strong>CRITICAL PRIVACY WARNING:</strong><br />
-            If you select a Community TURN Server, the person hosting that server will be routing your entire game
-            stream. While WebRTC is end-to-end encrypted (meaning they cannot decrypt your video/audio or intercept
-            passwords), they can see your public IP address and measure your exact bandwidth usage. <b>Only select TURN
-              servers from hosts you trust.</b>
-          </div>
-          <div class="settings-section">
-            <div id="turnListContainer" style="display:flex;flex-direction:column;gap:12px;">
-              <!-- Servers would populate here -->
-              <div
-                style="padding: 20px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 8px;">
-                Loading community TURN servers...</div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <!-- End Community STUN -->
 
       <div class="panel" id="panel-settings">
         <div class="settings-container">
@@ -1218,6 +1340,15 @@
                 </div>
                 <button onclick="window.randomizeHostAvatar()"
                   style="background:var(--surface);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:12px;font-weight:600;padding:8px 12px;cursor:pointer;transition:all 0.15s;font-family:inherit;">Randomize</button>
+              </div>
+            </div>
+            <div class="setting-row" onclick="toggleAutoStart()">
+              <div class="setting-info">
+                <h4>Launch on Startup</h4>
+                <p>Automatically start Nearcade when you log into your PC.</p>
+              </div>
+              <div class="toggle" id="settingTrackAutoStart">
+                <div class="knob"></div>
               </div>
             </div>
             <div class="setting-row" onclick="toggleAppSetting('rumble')">
@@ -1306,6 +1437,15 @@
                 <p>Closing the window hides to the system tray instead of quitting.</p>
               </div>
               <div class="toggle" id="settingTrackTray">
+                <div class="toggle-thumb"></div>
+              </div>
+            </div>
+            <div class="setting-row" onclick="toggleAppSetting('startMinimized')" id="settingRowStartMinimized">
+              <div class="setting-info">
+                <h4>Start Minimized</h4>
+                <p>Launch Nearcade minimized (or hidden to tray when Minimize to Tray is enabled).</p>
+              </div>
+              <div class="toggle" id="settingTrackStartMinimized">
                 <div class="toggle-thumb"></div>
               </div>
             </div>
@@ -1532,6 +1672,15 @@
                 <div class="toggle-thumb"></div>
               </div>
           </div>
+            <div class="setting-row" id="settingRowBothPairAuth" onclick="toggleBothPairAuth()">
+              <div class="setting-info">
+                <h4>Allow Both Pair &amp; Authorize</h4>
+                <p>Show both Companion Pair (PIN generator) and Authorize (host PIN entry) controls regardless of device role.</p>
+              </div>
+              <div class="toggle" id="settingTrackBothPairAuth">
+                <div class="toggle-thumb"></div>
+              </div>
+            </div>
             </div>
           <div class="settings-section" style="margin-top: 32px; border: 1px solid rgba(237, 66, 69, 0.4); background: rgba(237, 66, 69, 0.05); padding: 16px; border-radius: 8px;">
             <div style="display:flex; justify-content: space-between; align-items: center;">
@@ -1583,7 +1732,7 @@
             </div>
 
             <!-- Companion Device Link -->
-            <div class="more-card" onclick="document.getElementById('mobileLinkModal').classList.remove('gone'); document.getElementById('mobileLinkModal').classList.add('open'); startCompanionPairingGen();">
+            <div class="more-card" onclick="openCompanionPrimaryModal()">
               <div class="more-card-icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
@@ -1612,17 +1761,7 @@
               <svg class="more-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
             </div>
 
-            <!-- Community TURN (host-only) -->
-            <div class="more-card host-only" onclick="switchTab('turnlist')">
-              <div class="more-card-icon">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="21 8 21 21 3 21 3 8"></polyline><rect x="1" y="3" width="22" height="5"></rect><line x1="10" y1="12" x2="14" y2="12"></line></svg>
-              </div>
-              <div class="more-card-content">
-                <h3>Community TURN</h3>
-                <p>Global WebRTC relay ladder servers</p>
-              </div>
-              <svg class="more-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
-            </div>
+            <!-- Auto-Hosts (host-only) -->
 
             <!-- Auto-Hosts (host-only) -->
             <div class="more-card host-only" id="moreCardAutoHosts" onclick="switchTab('containers')">
@@ -1660,6 +1799,46 @@
               <svg class="more-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="importGameModal" onclick="if(event.target === this) closeImportGameModal();">
+    <div class="modal-content" style="max-width: 520px; padding: 24px; background: #14171f; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px;">
+      <div class="modal-head" style="margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center;">
+        <span style="font-size: 15px; font-weight: 700; color: var(--text);">Import Game (AppImage / EXE / ZIP)</span>
+        <button type="button" onclick="closeImportGameModal()" style="background: transparent; border: none; color: var(--muted); font-size: 18px; cursor: pointer;">✕</button>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 14px;">
+        <div>
+          <label style="display:block; font-size:11px; color:var(--muted); font-weight:600; text-transform:uppercase; margin-bottom:6px;">Game Executable or Archive</label>
+          <input type="file" id="importGameFile" accept=".AppImage,.appimage,.exe,.zip,.sh,.x86_64" onchange="onImportGameFilePicked(this)"
+            style="width:100%; padding:10px; background:#090b0f; border:1px dashed rgba(255,255,255,0.2); border-radius:8px; color:var(--text); font-size:12px; cursor:pointer;">
+          <div style="font-size:10px; color:var(--muted); margin-top:4px;">Copies into Nearcade's sandboxed library (`~/.config/Nearcade/arcade_games/`), marks executable, and auto-extracts AppImage icons.</div>
+        </div>
+
+        <div>
+          <label style="display:block; font-size:11px; color:var(--muted); font-weight:600; text-transform:uppercase; margin-bottom:6px;">Game Title (Auto-filled)</label>
+          <input type="text" id="importGameName" placeholder="e.g., Spelunky Classic HD"
+            style="width:100%; padding:10px 12px; background:#090b0f; border:1px solid rgba(255,255,255,0.12); border-radius:8px; color:#fff; font-size:13px; outline:none;">
+        </div>
+
+        <div>
+          <label style="display:block; font-size:11px; color:var(--muted); font-weight:600; text-transform:uppercase; margin-bottom:6px;">Custom Thumbnail (Optional — auto-extracted for AppImages)</label>
+          <div style="display:flex; align-items:center; gap:12px;">
+            <img id="importGameThumbPreview" src="" alt="" style="width:54px; height:54px; border-radius:8px; object-fit:cover; background:#090b0f; border:1px solid rgba(255,255,255,0.1); display:none;">
+            <input type="file" id="importGameThumbFile" accept="image/*" onchange="onImportThumbPicked(this)"
+              style="flex:1; padding:8px; background:#090b0f; border:1px solid rgba(255,255,255,0.12); border-radius:8px; color:var(--muted); font-size:11px; cursor:pointer;">
+          </div>
+        </div>
+
+        <div id="importGameStatus" style="font-size:12px; color:var(--accent); display:none;">Importing game...</div>
+
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:6px;">
+          <button type="button" class="autohost-btn-sm" onclick="closeImportGameModal()">Cancel</button>
+          <button type="button" id="importGameSubmitBtn" class="autohost-btn-sm primary" onclick="submitImportGame()">Import &amp; Auto-Fill</button>
         </div>
       </div>
     </div>
@@ -1832,6 +2011,7 @@
   <script src="/js/dashboard-servers.js"></script>
   <script src="/js/dashboard-mod.js"></script>
   <script src="/js/dashboard-handheld.js"></script>
+  <script src="/js/dashboard-virtualdisplay.js"></script>
   <script src="/js/dashboard-main.js"></script>
   <!-- ═══ GAMES RIBBON ═══ -->
 

@@ -1,0 +1,23 @@
+name: Publish to Winget
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag (e.g. v3.0.8)'
+        required: true
+
+jobs:
+  publish-winget:
+    runs-on: windows-latest
+    if: github.event.release.prerelease == false || github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Submit update PR to microsoft/winget-pkgs
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: TheRealFame.Nearcade
+          installers-regex: 'Nearcade-Setup-.*\.exe$'
+          release-tag: ${{ github.event.inputs.version || github.event.release.tag_name }}
+          token: ${{ secrets.WINGET_TOKEN }}

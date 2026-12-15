@@ -343,15 +343,40 @@ function registerIpcHandlers(ctx) {
         ctx.isSteamDeckHardware ||
         (process.platform === 'linux' && (process.env.SteamDeck === '1' || process.env.SteamGamepadUI === '1'))
       );
-      const types = isDeckOrHandheld ? ['screen'] : ['screen', 'window'];
-      const sources = await desktopCapturer.getSources({
+      const isArcadeWorker = process.argv.includes('--arcade-worker');
+      const types = (isDeckOrHandheld || isArcadeWorker) ? ['screen'] : ['screen', 'window'];
+      let sources = await desktopCapturer.getSources({
         types,
         thumbnailSize: { width: 320, height: 180 },
         fetchWindowIcons: false,
       });
+      if ((!sources || sources.length === 0) && types.includes('window')) {
+        sources = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width: 320, height: 180 },
+          fetchWindowIcons: false,
+        });
+      }
       return sources.map(s => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL(), isScreen: s.id.startsWith('screen:') }));
     } catch (_) { return []; }
   });
+
+  if (process.argv.includes('--arcade-worker')) {
+    global.captureArcadePreviewJpeg = async () => {
+      try {
+        const sources = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width: 1280, height: 720 },
+          fetchWindowIcons: false,
+        });
+        const scr = sources.find(s => s.id.startsWith('screen:')) || sources[0];
+        if (!scr || !scr.thumbnail || scr.thumbnail.isEmpty()) return null;
+        return scr.thumbnail.toJPEG(85);
+      } catch (_) {
+        return null;
+      }
+    };
+  }
 
   ipcMain.handle('set-selected-source', (event, id, name) => {
     console.log('[electron] UI requested capture source ID:', id, name ? `(${name})` : '');
@@ -1049,6 +1074,7 @@ function registerIpcHandlers(ctx) {
   }
 
   ipcMain.on('discord-set-activity', (event, activity) => {
+    if (process.argv.includes('--arcade-worker')) return;
     console.log('[Discord RPC] Requested activity:', JSON.stringify(activity));
     if (!ctx.settings.discordRPC) {
       console.log('[Discord RPC] Aborted because settings.discordRPC is false');
@@ -1243,15 +1269,23 @@ function registerIpcHandlers(ctx) {
     // window/application source (regression introduced in refactor from 3.0.1).
     // Fix: always call getSources() first, then find the selected source by ID.
     ctx.win.webContents.session.setDisplayMediaRequestHandler((request, callback) => {
+      const isArcadeWorker = process.argv.includes('--arcade-worker');
       const isDeckOrHandheld = Boolean(
+        isArcadeWorker ||
         ctx.isHandheld ||
         ctx.isGamescopeEnv ||
         ctx.isSteamDeckHardware ||
         (process.platform === 'linux' && (process.env.SteamDeck === '1' || process.env.SteamGamepadUI === '1'))
       );
       const types = isDeckOrHandheld ? ['screen'] : ['screen', 'window'];
-      // Thumbnail size 1x1 is sufficient — we just need the real source objects.
-      desktopCapturer.getSources({ types, thumbnailSize: { width: 1, height: 1 } }).then(sources => {
+      const fetchSources = async () => {
+        let s = await desktopCapturer.getSources({ types, thumbnailSize: { width: 320, height: 180 } }).catch(() => []);
+        if ((!s || s.length === 0) && types.length > 1) {
+          s = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 320, height: 180 } }).catch(() => []);
+        }
+        return s;
+      };
+      fetchSources().then(sources => {
         if (!sources || sources.length === 0) {
           console.log('[electron] Capture blocked or no sources found. Cancelling.');
           callback();
@@ -1270,7 +1304,7 @@ function registerIpcHandlers(ctx) {
 
         if (isDeckOrHandheld) {
           const screenSource = sources.find(s => s.id.startsWith('screen:')) || sources[0];
-          console.log(`[electron] Steam Deck / Handheld: Enforcing entire display capture - ID: ${screenSource.id} | Name: ${screenSource.name}`);
+          console.log(`[electron] Headless/Handheld: Enforcing entire display capture - ID: ${screenSource.id} | Name: ${screenSource.name}`);
           callback({ video: screenSource });
           return;
         }

@@ -1,0 +1,5 @@
+{
+	"appId": "org.cutefame.nearcade",
+	"appName": "Nearcade",
+	"webDir": "../dist/android-assets"
+}

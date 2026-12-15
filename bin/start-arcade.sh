@@ -41,4 +41,4 @@ unset WAYLAND_DISPLAY
 export XDG_SESSION_TYPE=x11
 
 # 3. Run the worker inside Xvfb (Virtual Framebuffer)
-xvfb-run -a -s "-screen 0 1280x720x24 -ac +extension GLX +render -noreset" npx electron . --arcade-worker "$@"
+xvfb-run -a -s "-screen 0 1280x720x24 -ac +extension GLX +extension RANDR +render -noreset" npx electron . --arcade-worker "$@"

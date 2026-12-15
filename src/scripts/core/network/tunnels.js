@@ -223,17 +223,15 @@ function stopCurrentTunnel() {
     } catch (e) {}
     currentTunnelProc = null;
   }
-  // Delete the live share plus tracked tokens (this run + file from
-  // previous runs). Each delete is verified; survivors stay tracked.
-  // Bounded by count AND wall-clock: sync deletes that outlive a 4s budget
-  // (slow/flaky controller) must never stall server shutdown past the
-  // test-suite failsafe — leftovers are picked up by the background reaper.
-  const t0 = Date.now();
+  // Fire-and-forget async share cleanup so shutdown never blocks for seconds
+  // waiting on remote zrok controller HTTP calls. Survivors remain tracked for
+  // the background reaper.
   const zrokPath = findZrokBinarySync();
   const tokens = [...new Set([currentZrokShareToken, ...createdZrokShareTokens, ...readShareTokens()].filter(Boolean))].slice(0, 5);
-  for (const t of tokens) {
-    if (Date.now() - t0 > 4000) break;
-    if (deleteZrokShareSync(zrokPath, t)) forgetZrokToken(t);
+  if (zrokPath && tokens.length > 0) {
+    Promise.allSettled(tokens.map((t) =>
+      deleteZrokShareAsync(zrokPath, t).then((ok) => { if (ok) forgetZrokToken(t); })
+    )).catch(() => {});
   }
   currentZrokShareToken = null;
   createdZrokShareTokens = [];
@@ -468,7 +466,7 @@ function isPublicHttpUrl(rawUrl) {
   }
 }
 
-function verifyTunnelUrl(url, { tries = 4, gapMs = 1500, timeoutMs = 2500 } = {}) {
+function verifyTunnelUrl(url, { tries = 8, gapMs = 1500, timeoutMs = 2500 } = {}) {
   return new Promise((resolve) => {
     let n = 0, done = false;
     const safeApiUrl = isPublicHttpUrl(String(url || '').replace(/\/?(\?.*)?$/, '/api/info$1'));
@@ -517,16 +515,19 @@ function startTunnelCloudflared(port, options = {}, retries = 2) {
         if (!rawToken && options && options.cfToken && options.cfToken !== 'skip') {
             rawToken = typeof options.cfToken === 'string' ? options.cfToken : options.cfToken.token;
         }
-        if (rawToken) {
+        const vpsActive = readEnv('USE_VPS') === 'true';
+        const fallbackCustom = vpsActive ? '' : ((options && options.customUrl) || readEnv('CUSTOM_URL') || '');
+        const cfCustomTarget = (options && options.cfCustomUrl) || readEnv('CF_CUSTOM_URL') || fallbackCustom;
+
+        if (rawToken && cfCustomTarget) {
           console.log("  \x1b[33m~\x1b[0m Starting persistent Cloudflare tunnel (Token)...");
           const proc = spawn(cloudflaredPath, ["tunnel", "--no-autoupdate", "run", "--token", rawToken], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
           currentTunnelProc = proc;
-          const customTarget = (options && options.customUrl) || readEnv('CUSTOM_URL') || "https://your-custom-domain.com";
-          let url = customTarget.trim().replace(/\/$/, "");
+          let url = cfCustomTarget.trim().replace(/\/$/, "");
           if (!url.includes('v3')) {
             url += (url.includes('?') ? '&' : '?') + 'v3';
           }
-          verifyTunnelUrl(url, { tries: 3 }).then((ok) => {
+          verifyTunnelUrl(url, { tries: 4 }).then((ok) => {
             if (ok) {
               console.log("  \x1b[32m✓\x1b[0m Tunnel URL: \x1b[1m" + url + "\x1b[0m");
               console.log("  \x1b[32m✓\x1b[0m Tunnel verified end-to-end.");
@@ -541,16 +542,15 @@ function startTunnelCloudflared(port, options = {}, retries = 2) {
         }
 
         const cfName = readEnv('CF_TUNNEL_NAME');
-        if (cfName) {
+        if (cfName && cfCustomTarget) {
           console.log("  \x1b[33m~\x1b[0m Starting persistent Cloudflare tunnel (Locally Managed)...");
           const proc = spawn(cloudflaredPath, ["tunnel", "--no-autoupdate", "--protocol", "http2", "run", cfName], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
           currentTunnelProc = proc;
-          const customTarget = (options && options.customUrl) || readEnv('CUSTOM_URL') || "https://your-custom-domain.com";
-          let url = customTarget.trim().replace(/\/$/, "");
+          let url = cfCustomTarget.trim().replace(/\/$/, "");
           if (!url.includes('v3')) {
             url += (url.includes('?') ? '&' : '?') + 'v3';
           }
-          verifyTunnelUrl(url, { tries: 3 }).then((ok) => {
+          verifyTunnelUrl(url, { tries: 4 }).then((ok) => {
             if (ok) {
               console.log("  \x1b[32m✓\x1b[0m Tunnel URL: \x1b[1m" + url + "\x1b[0m");
               console.log("  \x1b[32m✓\x1b[0m Tunnel verified end-to-end.");
@@ -567,11 +567,11 @@ function startTunnelCloudflared(port, options = {}, retries = 2) {
         console.log("  \x1b[33m~\x1b[0m Cloudflare: Custom domain / token BYPASS active. Forcing quick trycloudflare tunnel...");
       }
 
-      console.log("  \x1b[33m~\x1b[0m Starting cloudflared tunnel...");
+      const cfProto = (retries % 2 === 0) ? "http2" : "quic";
+      console.log(`  \x1b[33m~\x1b[0m Starting cloudflared quick tunnel (${cfProto}, retries left: ${retries})...`);
       console.log("  \x1b[33m~\x1b[0m (binary: " + cloudflaredPath + ")");
-      console.log("  \x1b[31m!\x1b[0m WARNING: Free Cloudflare tunnels (trycloudflare.com) are currently heavily restricted.");
 
-      const proc = spawn(cloudflaredPath, ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://127.0.0.1:" + port], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      const proc = spawn(cloudflaredPath, ["tunnel", "--no-autoupdate", "--protocol", cfProto, "--url", "http://127.0.0.1:" + port], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
       currentTunnelProc = proc;
       let done = false, verifying = false;
       const check = data => {
@@ -615,10 +615,13 @@ function startTunnelCloudflared(port, options = {}, retries = 2) {
           const tail = _cfErrBuf.split('\n').map((l) => l.trim()).filter(Boolean)
             .filter((l) => !/trycloudflare\.com/.test(l)).slice(-6);
           console.log("  \x1b[33m!\x1b[0m cloudflared exited before printing a URL (code " + code + ")");
-          // Redact share subdomains AND bare IPs (cloudflared logs its own
-          // source addresses) — logs stay local, but never print them anyway.
           for (const line of tail) console.log("  \x1b[33m!\x1b[0m [cloudflared] " + line.replace(/^[0-9TZ:\-\.]+Z?\s+INF\s+/, '').replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, '[ip]').slice(0, 300));
-          resolve(null);
+          if (retries > 0) {
+            console.log("  \x1b[33m~\x1b[0m Retrying cloudflared quick tunnel in 1.5s...");
+            setTimeout(() => resolve(startTunnelCloudflared(port, options, retries - 1)), 1500);
+          } else {
+            resolve(null);
+          }
         }
       });
       const timeoutHandle = setTimeout(() => {
@@ -743,7 +746,7 @@ function startTunnelLocalhostRun(port) {
       ], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
       let done = false;
       const check = data => {
-        const m = data.toString().match(/https:\/\/[a-z0-9\-]+\.(?:lhr\.life|localhost\.run)/);
+        const m = data.toString().match(/https:\/\/(?!admin\.localhost\.run)[a-z0-9\-]+\.(?:lhr\.life|localhost\.run)/);
         if (m && !done) { done = true; process.env.USING_TUNNEL = "true"; resolve({ url: m[0], proc }); console.log("  \x1b[32m✓\x1b[0m Tunnel URL: \x1b[1m" + m[0] + "\x1b[0m"); }
       };
       proc.stdout.on("data", check); proc.stderr.on("data", check);
@@ -842,8 +845,9 @@ function startTunnelZrok(port, retries = 3, options = '') {
     reapStaleZrokShares(port).catch(() => {});
 
     console.log(`  \x1b[33m~\x1b[0m Starting zrok public share (${zrokPath})... (Retries left: ${retries})`);
-    const args = ["share", "public", "http://localhost:" + port, "--backend-mode", "proxy", "--headless"];
+    const args = ["share", "public", "http://127.0.0.1:" + port, "--backend-mode", "proxy", "--headless"];
     const proc = spawn(zrokPath, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    currentTunnelProc = proc;
     let done = false;
     // A printed URL is NOT a working tunnel (the controller can refuse or
     // invalidate the share seconds later while the proc happily idles).
@@ -884,7 +888,7 @@ function startTunnelZrok(port, retries = 3, options = '') {
             }
           }
         } catch (_) {}
-        if (!done && tries < 6) {
+        if (!done && tries < 12) {
           setTimeout(probe, 1500);
         } else if (!done) {
           console.log("  \x1b[33m!\x1b[0m Tunnel share never became reachable — discarding proc and retrying (share stays tracked for the reaper)...");
@@ -962,7 +966,7 @@ function startTunnelZrok(port, retries = 3, options = '') {
           console.log("  \x1b[33m!\x1b[0m zrok share timeout.");
         }
       }
-    }, 30000);
+    }, 45000);
   }).catch(() => null);
 }
 
@@ -1680,4 +1684,5 @@ module.exports = {
   startTunnelNetmaker,
   startTunnelWireguardDirect,
   stopCurrentTunnel,
+  getCurrentTunnelProvider: () => currentTunnelProvider,
 };

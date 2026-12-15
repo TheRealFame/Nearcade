@@ -5,6 +5,7 @@ const config: CapacitorConfig = {
   appName: 'Nearcade',
   webDir: '../../dist-android',
   server: {
+    androidScheme: 'http',
     allowNavigation: ['*']
   }
 };
