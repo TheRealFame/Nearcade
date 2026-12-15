@@ -2,6 +2,13 @@
   <img src="assets/NearcadeTitle.png" width="400">
 <h1>Nearcade <a href="https://discord.gg/Yz3NeEBdPQ" target="_blank" title="Join our Discord"><img src="https://img.icons8.com/?size=100&id=M725CLW4L7wE&format=png&color=000000" width="28" height="28" style="vertical-align:middle;"></a></h1>
 
+<a href="https://alternativeto.net/software/nearcade/about/?utm_source=badge&utm_medium=referral" target="_blank">
+  <img src="https://alternativeto.net/static/badges/badge-compact-dark.svg"
+       alt="Nearcade | AlternativeTo"
+       width="171" height="58"
+       style="width: 171px; height: 58px;" />
+</a>
+
 [Inglés](README.md)\|[Español](README.es.md)\|[Francés](README.fr.md)\|[Alemán](README.de.md)\|[portugués](README.pt.md)\|[japonés](README.ja.md)
 
 ## Capturas de pantalla: Panel de control, Página del visor, Arcade
@@ -15,9 +22,9 @@
 
 ## Misión del proyecto
 
-Nearcade es una plataforma de código abierto que te permite jugar juegos cooperativos locales a través de Internet con amigos. Está diseñado para configuraciones autohospedadas. Utiliza conexiones de igual a igual y enrutamiento de entrada y audio del sistema operativo nativo para mantener bajo el retardo de entrada.
+Nearcade es una plataforma de código abierto que te permite jugar juegos cooperativos locales a través de Internet con amigos, creada como una plataforma gratuita y autohospedada.**Alternativa a Parsec y Parsec Arcade**. Utiliza conexiones WebRTC de igual a igual y enrutamiento de entrada y audio del sistema operativo nativo para mantener bajo el retardo de entrada.
 
-El foco principal son las configuraciones privadas. La aplicación host no requiere ninguna configuración de red especial. Los espectadores se unen a través de un navegador web estándar en dispositivos móviles o de escritorio. La interfaz del visor móvil incluye controles táctiles y un joystick virtual. Los usuarios no necesitan descargar nada para jugar.
+El enfoque principal son las instalaciones privadas y los lobbys comunitarios ([Explorar Nearcade Arcade](https://nearcade.cutefame.net/arcade)). La aplicación host no requiere ninguna configuración de red especial. Los espectadores se unen a través de un navegador web estándar en dispositivos móviles o de escritorio. La interfaz del visor móvil incluye controles táctiles y un joystick virtual. Los usuarios no necesitan descargar nada para jugar.
 
 ## Requisitos del sistema
 
@@ -45,25 +52,28 @@ La aplicación incluye binarios de Cloudflared y Zrok para crear túneles y los 
 
 ## Matriz de soporte de plataforma
 
-| Característica                                 | linux      | ventanas     | macos        |
-| ---------------------------------------------- | ---------- | ------------ | ------------ |
-| Transmisión de plataforma (WebCodecs / WebRTC) | Lleno      | Lleno        | Lleno        |
-| Soporte para mandos                            | Lleno      | Condicional  | Ninguno      |
-| Entrada de teclado y mouse                     | Lleno      | Limitado     | Lleno        |
-| Controlador múltiple                           | Lleno      | Limitado     | Ninguno      |
-| Reproducción de audio                          | Lleno      | Lleno        | Lleno        |
-| Nivel de estabilidad                           | Producción | Experimental | Experimental |
+| Característica                                 | linux      | ventanas                                 | macos                                    |
+| ---------------------------------------------- | ---------- | ---------------------------------------- | ---------------------------------------- |
+| Transmisión de plataforma (WebCodecs / WebRTC) | Lleno      | Lleno                                    | Lleno                                    |
+| Soporte para mandos                            | Lleno      | Condicional                              | Ninguno                                  |
+| Entrada de teclado y mouse                     | Lleno      | Limitado                                 | Lleno                                    |
+| Controlador múltiple                           | Lleno      | Limitado                                 | Ninguno                                  |
+| Reproducción de audio                          | Lleno      | Lleno                                    | Lleno                                    |
+| Nivel de estabilidad                           | Producción | Experimental (con apoyo de la comunidad) | Experimental (con apoyo de la comunidad) |
+
+> **Nota:**Nearcade está construido y probado en**linux**. Windows y macOS son experimentales y cuentan con el respaldo de la comunidad, por lo que las solicitudes de extracción para esas plataformas son bienvenidas.
 
 ## Instalación y documentación
 
-La mayoría de los usuarios ejecutarán el archivo ejecutable compilado directamente. La aplicación maneja la configuración del sistema automáticamente al iniciarse.
-
-Solo necesita ejecutar el script de configuración manualmente si está utilizando el código fuente o si la aplicación compilada no puede configurar su sistema. Para ejecutar el script de instalación de Linux manualmente, navegue hasta la carpeta bin desde la raíz del proyecto.
+Ejecute el instalador interactivo desde su terminal:
 
 ```bash
-cd bin
-sudo ./linux_setup.sh
+curl -fsSL https://raw.githubusercontent.com/TheRealFame/Nearcade/main/nearcade-installer.sh | bash
 ```
+
+Si está en el símbolo del sistema de Windows sin bash, use`curl.exe -fsSL https://raw.githubusercontent.com/TheRealFame/Nearcade/main/nearcade-installer.sh -o %TEMP%\nearcade-installer.cmd && %TEMP%\nearcade-installer.cmd`.
+
+También puede obtener la aplicación compilada directamente desde Versiones o ejecutar`cd bin/setup && sudo ./linux_setup.sh`a mano.
 
 Mantenemos todas las instrucciones de configuración técnica, listas de dependencias y guías de API en un directorio de documentación dedicado. Esto mantiene limpia la página principal. Puede leer estos archivos desde el ícono del libro Host Dashboard o haciendo clic en los enlaces a continuación.
 

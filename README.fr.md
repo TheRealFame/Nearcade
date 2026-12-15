@@ -2,6 +2,13 @@
   <img src="assets/NearcadeTitle.png" width="400">
 <h1>Nearcade <a href="https://discord.gg/Yz3NeEBdPQ" target="_blank" title="Join our Discord"><img src="https://img.icons8.com/?size=100&id=M725CLW4L7wE&format=png&color=000000" width="28" height="28" style="vertical-align:middle;"></a></h1>
 
+<a href="https://alternativeto.net/software/nearcade/about/?utm_source=badge&utm_medium=referral" target="_blank">
+  <img src="https://alternativeto.net/static/badges/badge-compact-dark.svg"
+       alt="Nearcade | AlternativeTo"
+       width="171" height="58"
+       style="width: 171px; height: 58px;" />
+</a>
+
 [Anglais](README.md)\|[Espagnol](README.es.md)\|[Français](README.fr.md)\|[Allemand](README.de.md)\|[portugais](README.pt.md)\|[japonais](README.ja.md)
 
 ## Captures d'écran - Tableau de bord, page de visualisation, Arcade
@@ -15,13 +22,13 @@
 
 ## Mission du projet
 
-Nearcade est une plateforme open source qui vous permet de jouer à des jeux coopératifs locaux sur Internet avec des amis. Il est conçu pour les configurations auto-hébergées. Il utilise des connexions peer-to-peer et le routage audio et d'entrée natif du système d'exploitation pour maintenir un faible délai d'entrée.
+Nearcade est une plate-forme open source qui vous permet de jouer à des jeux coopératifs locaux sur Internet avec des amis, conçue comme une plate-forme gratuite et auto-hébergée.**Alternative à Parsec et Parsec Arcade**. Il utilise des connexions WebRTC peer-to-peer et le routage audio et d'entrée natif du système d'exploitation pour maintenir un faible délai d'entrée.
 
-L'accent principal est mis sur les configurations privées. L'application hôte ne nécessite aucune configuration réseau particulière. Les téléspectateurs rejoignent via un navigateur Web standard sur un ordinateur de bureau ou un appareil mobile. L'interface de visualisation mobile comprend des commandes tactiles et un joystick virtuel. Les utilisateurs n'ont pas besoin de télécharger quoi que ce soit pour jouer.
+L'accent principal est mis sur les configurations privées et les lobbys communautaires ([Parcourir Nearcade Arcade](https://nearcade.cutefame.net/arcade)). L'application hôte ne nécessite aucune configuration réseau particulière. Les téléspectateurs rejoignent via un navigateur Web standard sur un ordinateur de bureau ou un appareil mobile. L'interface de visualisation mobile comprend des commandes tactiles et un joystick virtuel. Les utilisateurs n'ont pas besoin de télécharger quoi que ce soit pour jouer.
 
 ## Configuration système requise
 
-Vous avez besoin d'un logiciel spécifique installé sur votre ordinateur pour exécuter l'application hôte.
+Vous avez besoin d'un logiciel spécifique installé sur votre machine pour exécuter l'application hôte.
 
 ### Logiciel requis
 
@@ -45,25 +52,28 @@ L'application regroupe les binaires Cloudflared et Zrok pour le tunneling et les
 
 ## Matrice de prise en charge de la plateforme
 
-| Fonctionnalité                               | Linux      | Fenêtres     | macOS        |
-| -------------------------------------------- | ---------- | ------------ | ------------ |
-| Plateforme de streaming (WebCodecs / WebRTC) | Complet    | Complet      | Complet      |
-| Prise en charge des manettes de jeu          | Complet    | Conditionnel | Aucun        |
-| Entrée au clavier et à la souris             | Complet    | Limité       | Complet      |
-| Multi-contrôleur                             | Complet    | Limité       | Aucun        |
-| Lecture audio                                | Complet    | Complet      | Complet      |
-| Niveau de stabilité                          | Production | Expérimental | Expérimental |
+| Fonctionnalité                               | Linux      | Fenêtres                                 | macOS                                    |
+| -------------------------------------------- | ---------- | ---------------------------------------- | ---------------------------------------- |
+| Plateforme de streaming (WebCodecs / WebRTC) | Complet    | Complet                                  | Complet                                  |
+| Prise en charge des manettes de jeu          | Complet    | Conditionnel                             | Aucun                                    |
+| Entrée au clavier et à la souris             | Complet    | Limité                                   | Complet                                  |
+| Multi-contrôleur                             | Complet    | Limité                                   | Aucun                                    |
+| Lecture audio                                | Complet    | Complet                                  | Complet                                  |
+| Niveau de stabilité                          | Production | Expérimental (soutenu par la communauté) | Expérimental (soutenu par la communauté) |
+
+> **Note:**Nearcade est construit et testé sur**Linux**. Windows et macOS sont expérimentaux et pris en charge par la communauté, les demandes d'extraction pour ces plates-formes sont donc les bienvenues.
 
 ## Installation et documentation
 
-La plupart des utilisateurs exécuteront directement le fichier exécutable compilé. L'application gère automatiquement la configuration du système au lancement.
-
-Vous devez uniquement exécuter le script de configuration manuellement si vous utilisez le code source ou si l'application compilée ne parvient pas à configurer votre système. Pour exécuter manuellement le script d'installation Linux, accédez au dossier bin à partir de la racine du projet.
+Exécutez l'installateur interactif depuis votre terminal :
 
 ```bash
-cd bin
-sudo ./linux_setup.sh
+curl -fsSL https://raw.githubusercontent.com/TheRealFame/Nearcade/main/nearcade-installer.sh | bash
 ```
+
+Si vous êtes sur l'invite de commande Windows sans bash, utilisez`curl.exe -fsSL https://raw.githubusercontent.com/TheRealFame/Nearcade/main/nearcade-installer.sh -o %TEMP%\nearcade-installer.cmd && %TEMP%\nearcade-installer.cmd`.
+
+Vous pouvez également récupérer l'application compilée directement à partir des versions ou exécuter`cd bin/setup && sudo ./linux_setup.sh`manuellement.
 
 Nous conservons toutes les instructions de configuration technique, les listes de dépendances et les guides API dans un répertoire de documentation dédié. Cela permet de garder la page principale propre. Vous pouvez lire ces fichiers à partir de l'icône du livre du tableau de bord de l'hôte ou en cliquant sur les liens ci-dessous.
 
