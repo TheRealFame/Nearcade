@@ -2110,10 +2110,21 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
         });
         if (pageRes.ok) {
           const html = await pageRes.text();
-          const ogMatch = html.match(/<meta[^>]+property=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']/i)
-            || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["'](?:og:image|twitter:image)["']/i);
-          if (ogMatch && ogMatch[1]) {
-            foundImg = new URL(ogMatch[1], rawUrl).toString();
+          const metaTags = html.match(/<meta\b[^>]{0,1024}>/gi) || [];
+          let ogImgUrl = null;
+          for (const tag of metaTags) {
+            const propMatch = tag.match(/\bproperty\s*=\s*["']([^"']+)["']/i);
+            const prop = propMatch ? propMatch[1].toLowerCase() : '';
+            if (prop === 'og:image' || prop === 'twitter:image') {
+              const contentMatch = tag.match(/\bcontent\s*=\s*["']([^"']+)["']/i);
+              if (contentMatch && contentMatch[1]) {
+                ogImgUrl = contentMatch[1];
+                break;
+              }
+            }
+          }
+          if (ogImgUrl) {
+            foundImg = new URL(ogImgUrl, rawUrl).toString();
           }
         }
       } catch (_) { }
@@ -2321,11 +2332,29 @@ with zipfile.ZipFile(zf_path, 'r') as z:
     if (!allowedExts.includes(path.extname(resolvedPath).toLowerCase())) {
       return res.status(403).end();
     }
-    // Allow reading image files for launcher covers
+    // Allow reading image files for launcher covers within known safe roots
     try {
-      if (fs.existsSync(resolvedPath) && fs.statSync(resolvedPath).isFile()) {
+      const realPath = fs.realpathSync(resolvedPath);
+      const safeRoots = [
+        os.homedir(),
+        appRoot,
+        '/usr/share',
+        '/opt',
+        '/var/lib/flatpak',
+        '/Applications',
+        process.env.LOCALAPPDATA,
+        process.env.APPDATA,
+        process.env.PROGRAMFILES,
+        process.env['PROGRAMFILES(X86)'],
+        process.env.PROGRAMDATA
+      ].filter(Boolean).map(r => path.resolve(r));
+      const inSafeRoot = safeRoots.some(root => realPath === root || realPath.startsWith(root + path.sep));
+      if (!inSafeRoot) {
+        return res.status(403).end();
+      }
+      if (fs.existsSync(realPath) && fs.statSync(realPath).isFile()) {
         res.setHeader('Cache-Control', 'public, max-age=86400');
-        return res.sendFile(resolvedPath);
+        return res.sendFile(realPath);
       }
     } catch (_) {}
     res.status(404).end();

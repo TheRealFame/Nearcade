@@ -531,7 +531,7 @@ if (nameInputEl) {
 }
 
 (function checkSecureContext() {
-    if (typeof VideoDecoder === 'undefined' || !window.isSecureContext) {
+    if (!window.isSecureContext) {
         const renderWarning = () => {
             const pinCard = document.querySelector('.pin-card');
             if (!pinCard) return;
@@ -539,7 +539,7 @@ if (nameInputEl) {
             const warnDiv = document.createElement('div');
             warnDiv.style = "background:rgba(255,50,50,0.1); border:1px solid rgba(255,50,50,0.3); color:#ddd; padding:12px; margin-bottom:20px; border-radius:12px; font-size:13px; text-align:center; line-height:1.3;";
             warnDiv.innerHTML = `
-                <div style="color:#ff6b6b;font-weight:bold;margin-bottom:4px;font-size:14px;">⚠️ Insecure Connection Detected</div>
+                <div style="color:#ff6b6b;font-weight:bold;margin-bottom:4px;font-size:14px;">Insecure Connection Detected</div>
                 <div style="margin-bottom:0;color:#aaa;">Hardware decoding disabled. Expect a black screen.</div>
                 
                 <div id="secureTunnelHint" style="display:none;margin-top:12px;">
@@ -552,9 +552,10 @@ if (nameInputEl) {
             const hostUrl = urlParamsGlobal.get('host') || '';
             safeApiJson(hostUrl + '/api/info', {}).then(info => {
                 if (info && info.tunnelUrl) {
+                    const targetUrl = new URL(info.tunnelUrl);
+                    if (targetUrl.origin === window.location.origin) return;
                     document.getElementById('secureTunnelHint').style.display = 'block';
                     document.getElementById('tunnelSwitchBtn').onclick = () => {
-                        const targetUrl = new URL(info.tunnelUrl);
                         const currentUrl = new URL(window.location.href);
                         currentUrl.searchParams.forEach((value, key) => targetUrl.searchParams.set(key, value));
                         window.location.href = targetUrl.toString();
@@ -569,6 +570,26 @@ if (nameInputEl) {
             document.addEventListener('DOMContentLoaded', renderWarning);
         }
     }
+})();
+
+(function checkMobileFirefox() {
+    const ua = navigator.userAgent || '';
+    const isMobileFirefox = (/Firefox|FxiOS/i.test(ua)) && (/Android|Mobile|iPhone|iPad|iPod/i.test(ua));
+    if (!isMobileFirefox) return;
+    const renderNotice = () => {
+        const pinCard = document.querySelector('.pin-card');
+        if (!pinCard || document.getElementById('mobileFirefoxWarn')) return;
+        const warnDiv = document.createElement('div');
+        warnDiv.id = 'mobileFirefoxWarn';
+        warnDiv.style = "background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); color:#ddd; padding:12px; margin-bottom:16px; border-radius:12px; font-size:13px; text-align:center; line-height:1.35;";
+        warnDiv.innerHTML = `
+            <div style="color:#fbbf24;font-weight:bold;margin-bottom:4px;font-size:14px;">Firefox Mobile Notice</div>
+            <div style="color:#cbd5e1;">Firefox Mobile doesn't support WebCodecs hardware decoding, so this stream will fall back to standard WebRTC. For lower latency, use Chrome or Edge.</div>
+        `;
+        pinCard.insertBefore(warnDiv, pinCard.firstChild);
+    };
+    if (document.readyState !== 'loading') renderNotice();
+    else document.addEventListener('DOMContentLoaded', renderNotice);
 })();
 
 // -- PRE-JOIN HOST INFO --
@@ -618,8 +639,9 @@ let vadIsTalking = false;
 // video track is still received (for timing / signalling parity) but is
 // immediately muted and never shown.
 const _wcFlag = new URLSearchParams(location.search).get('wc');
-const USE_WEBCODECS = _wcFlag === '1' || _wcFlag === '2';
-const CUSTOM_WEBCODECS = _wcFlag === '2';
+const _hasWebCodecs = typeof VideoDecoder !== 'undefined';
+const USE_WEBCODECS = (_wcFlag === '1' || _wcFlag === '2') && _hasWebCodecs;
+const CUSTOM_WEBCODECS = _wcFlag === '2' && _hasWebCodecs;
 
 let wcDecoder = null;
 // Pre-wire to the canvas already in index.html so initWebCodecsViewer never
@@ -3594,6 +3616,8 @@ async function connect() {
                 return;
             }
             _nsHostConnected = true;
+            window._isGenuineNearcadeHost = true;
+            window._tunnelInterstitialDetected = false;
             window._nsHostConnected = true; document.body.setAttribute('data-connected', 'true');
             updateAndroidImmersive(true);
             window.sessionEndedByHost = false; // Reset session ended state
@@ -3814,6 +3838,8 @@ async function connect() {
         }
         if (msg.type === 'host-stream-ready') {
             _nsHostConnected = true;
+            window._isGenuineNearcadeHost = true;
+            window._tunnelInterstitialDetected = false;
             window._nsHostConnected = true; document.body.setAttribute('data-connected', 'true');
             updateAndroidImmersive(true);
             showSidebarHint();
@@ -4230,7 +4256,7 @@ async function connect() {
                 ];
                 const isTunnelDomain = window._tunnelInterstitialDetected ||
                     _tunnelSuffixes.some(d => _host === d || _host.endsWith('.' + d));
-                if (isTunnelDomain && typeof _showTunnelApprovalNotice === 'function') {
+                if (isTunnelDomain && !window._isGenuineNearcadeHost && typeof _showTunnelApprovalNotice === 'function') {
                     _showTunnelApprovalNotice();
                 }
 
@@ -4306,9 +4332,7 @@ async function connect() {
                             pinRequired = false;
                             const wrap = document.getElementById('pinWrap');
                             if (wrap) wrap.style.display = 'none';
-                            // Clear input and auto-submit
                             document.getElementById('pinInput').value = '';
-                            submitPin();
                         }
                     }).catch(() => {});
                 }, 2000);
@@ -4692,7 +4716,7 @@ window.reconnectSession = function reconnectSession() {
     viewerReconnectAttempts = 0;
     const overlay = document.getElementById('overlay');
     if (overlay) overlay.classList.add('gone');
-    if (!pinRequired) {
+    if (!pinRequired && window._joinAttempted) {
         document.getElementById('pinScreen')?.classList.add('gone');
     }
     setStatus('Reconnecting...');
@@ -4702,7 +4726,7 @@ window.reconnectSession = function reconnectSession() {
 document.addEventListener('visibilitychange', () => { 
     if (document.visibilityState === 'visible') {
         acquireWakeLock();
-        if (!pinRequired) {
+        if (!pinRequired && window._joinAttempted) {
             document.getElementById('pinScreen')?.classList.add('gone');
         }
         // Check if connection was severed while backgrounded

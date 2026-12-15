@@ -1721,8 +1721,9 @@ function connectWS() {
                         }
 
                         // 3. Inject standard tracks (Audio always, Video only if not WebCodecs)
+                        const viewerSupportsWc = _viewerWcSupport[msg.viewerId] !== false;
                         currentStream.getTracks().forEach(track => {
-                            if (track.kind === 'video' && forceWc) {
+                            if (track.kind === 'video' && forceWc && viewerSupportsWc) {
                                 return;
                             }
                             if (!orpViewer.pc.getSenders().some(s => s.track === track)) {
@@ -2138,8 +2139,9 @@ async function sendOfferToViewer(viewerId, viewerPcState) {
         }
     }
 
+    const viewerSupportsWc = _viewerWcSupport[viewerId] !== false;
     targetStream.getTracks().forEach(track => {
-        if (track.kind === 'video' && (!wantsVideo || forceWc)) {
+        if (track.kind === 'video' && (!wantsVideo || (forceWc && viewerSupportsWc))) {
             if (!wantsVideo) console.log(`[WebRTC] Skipping video track attachment for ${viewerId} (modality excludes video)`);
             else console.log(`[WebRTC] Skipping video track attachment for ${viewerId} because WebCodecs is active.`);
             return;
