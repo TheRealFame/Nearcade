@@ -8,6 +8,9 @@ on:
     paths:
       - 'packaging/flathub/**'
 
+permissions:
+  contents: read
+
 jobs:
   lint-metainfo:
     runs-on: ubuntu-latest

@@ -268,26 +268,35 @@ function installTopFreeGame(idx) {
   }
 }
 
+function _escHtml(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
 function renderTopFreeGames() {
   const grid = document.getElementById('topFreeGamesGrid');
   if (!grid) return;
-  const port = _getAutoHostPort();
+  const port = Math.max(1, Math.min(65535, parseInt(_getAutoHostPort(), 10) || 3000));
   grid.innerHTML = TOP_FREE_GAMES.map((g, idx) => {
     const steamId = g.artAppId || g.appId;
-    const thumb = g.thumb
+    const rawThumb = g.thumb
       ? g.thumb
       : (steamId
-        ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${steamId}/header.jpg`
+        ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${encodeURIComponent(String(steamId))}/header.jpg`
         : `http://localhost:${port}/api/autohost/free-game-thumb?url=${encodeURIComponent(g.url || '')}&q=${encodeURIComponent(g.name)}`);
-    const thumbHtml = `<img src="${thumb}" alt="" loading="lazy" style="width: 100%; height: 68px; object-fit: cover; border-radius: 6px; margin-bottom: 6px; background: #0a0c10;" onerror="this.outerHTML='<div style=\\'width:100%;height:68px;border-radius:6px;margin-bottom:6px;background:linear-gradient(135deg,rgba(255,107,53,0.16),rgba(20,24,33,0.9));display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:var(--accent);\\'>${g.source}</div>';" />`;
+    const safeThumb = _escHtml(rawThumb);
+    const safeSource = _escHtml(g.source);
+    const safeName = _escHtml(g.name);
+    const safeTag = _escHtml(g.tag);
+    const safeIdx = Number(idx) || 0;
+    const thumbHtml = `<img src="${safeThumb}" alt="" loading="lazy" style="width: 100%; height: 68px; object-fit: cover; border-radius: 6px; margin-bottom: 6px; background: #0a0c10;" onerror="this.outerHTML='<div style=\\'width:100%;height:68px;border-radius:6px;margin-bottom:6px;background:linear-gradient(135deg,rgba(255,107,53,0.16),rgba(20,24,33,0.9));display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:var(--accent);\\'>${safeSource}</div>';" />`;
     return `
       <div style="background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px;">
         <div>
           ${thumbHtml}
-          <div style="font-size: 12px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${g.name}">${g.name}</div>
-          <div style="font-size: 10px; color: var(--muted); margin-top: 2px;">${g.tag} · ${g.source}</div>
+          <div style="font-size: 12px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeName}">${safeName}</div>
+          <div style="font-size: 10px; color: var(--muted); margin-top: 2px;">${safeTag} · ${safeSource}</div>
         </div>
-        <button type="button" class="autohost-btn-sm" style="width: 100%; padding: 5px 8px; font-size: 11px;" onclick="installTopFreeGame(${idx})">${g.appId ? 'Install via Steam' : 'Get Free'}</button>
+        <button type="button" class="autohost-btn-sm" style="width: 100%; padding: 5px 8px; font-size: 11px;" onclick="installTopFreeGame(${safeIdx})">${g.appId ? 'Install via Steam' : 'Get Free'}</button>
       </div>
     `;
   }).join('');
@@ -622,7 +631,7 @@ function selectMonitorInstance(id) {
       iframe.src = '';
     }
     if (previewImg) {
-      const targetPort = (hostWorker && hostWorker.port) || _getAutoHostPort();
+      const targetPort = Math.max(1, Math.min(65535, parseInt((hostWorker && hostWorker.port) || _getAutoHostPort(), 10) || 3000));
       if (window._autoMonitorPreviewPort !== targetPort) {
         window._autoMonitorPreviewPort = targetPort;
         if (placeholder) placeholder.style.display = 'flex';
@@ -1142,12 +1151,14 @@ function onImportGameFilePicked(input) {
   if (!file) return;
   const nameInp = document.getElementById('importGameName');
   if (nameInp && !nameInp.value.trim()) {
-    const raw = file.name
-      .replace(/\.(appimage|exe|zip|x86_64|sh)$/i, '')
-      .replace(/(?:[-_.]+(x86_64|amd64|x64|win64|win32|linux|macos|darwin|mac|portable|setup|v?\d+(?:\.\d+)*))+$/i, '')
-      .replace(/[_-]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    let raw = String(file.name || '').slice(0, 200)
+      .replace(/\.(appimage|exe|zip|x86_64|sh)$/i, '');
+    for (let i = 0; i < 6; i++) {
+      const next = raw.replace(/[-_.]+(x86_64|amd64|x64|win64|win32|linux|macos|darwin|mac|portable|setup|v?\d{1,6}(?:\.\d{1,6}){0,4})$/i, '');
+      if (next === raw) break;
+      raw = next;
+    }
+    raw = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
     const UPPER = new Set(['hd', 'vr', '3d', '2d', 'ii', 'iii', 'iv', 'dx', 'ex']);
     nameInp.value = raw.split(' ').map(w => UPPER.has(w.toLowerCase()) ? w.toUpperCase() : (w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
   }

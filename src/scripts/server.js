@@ -1170,7 +1170,7 @@ async function main() {
     res.json({ ok: true });
   });
 
-  app.get("/api/pin-required", (req, res) => {
+  app.get("/api/pin-required", actionLimiter, (req, res) => {
     const dev = authenticateCompanionRequest(req);
     if (dev) return res.json({ required: false, companion: true });
     const clientIp = req.headers['cf-connecting-ip'] || req.socket.remoteAddress || 'unknown';
@@ -1265,7 +1265,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     res.json({ ok: true, hasPassword: !!sessionPassword });
   });
 
-  app.get('/api/session-password-status', (req, res) => {
+  app.get('/api/session-password-status', actionLimiter, (req, res) => {
     const dev = authenticateCompanionRequest(req);
     if (dev) return res.json({ hasPassword: false, companion: true });
     res.json({ hasPassword: !!sessionPassword });
@@ -1403,7 +1403,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     for (const [k, v] of _pendingCompanionPins.entries()) {
       if (v.expiresAt <= now) _pendingCompanionPins.delete(k);
     }
-    const pin = String(Math.floor(100000 + Math.random() * 900000));
+    const pin = String(crypto.randomInt(100000, 1000000));
     _pendingCompanionPins.set(pin, { expiresAt: now + 60 * 1000 });
     res.json({ ok: true, pin, expiresInSec: 60 });
   });
@@ -1486,7 +1486,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     res.json({ ok: true });
   });
 
-  app.get("/api/wc-stream/:viewerId", (req, res) => {
+  app.get("/api/wc-stream/:viewerId", actionLimiter, (req, res) => {
     const dev = authenticateCompanionRequest(req);
     if (!dev) return res.status(403).end();
     const vid = String(req.params.viewerId || '').trim();
@@ -1505,7 +1505,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     });
   });
 
-  app.get("/api/companions/session", (req, res) => {
+  app.get("/api/companions/session", actionLimiter, (req, res) => {
     const dev = authenticateCompanionRequest(req);
     if (!dev) return res.status(403).json({ ok: false, error: 'Unauthorized companion device' });
     const boundDisplay = dev.boundDisplayId ? virtualDisplayMgr.get(dev.boundDisplayId) : null;
@@ -1543,7 +1543,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     });
   });
 
-  app.post("/api/companions/session/start-virtual", express.json(), async (req, res) => {
+  app.post("/api/companions/session/start-virtual", actionLimiter, express.json(), async (req, res) => {
     const dev = authenticateCompanionRequest(req);
     if (!dev) return res.status(403).json({ ok: false, error: 'Unauthorized companion device' });
     const remoteAddr = req.socket.remoteAddress || '';
@@ -1590,7 +1590,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     }
   });
 
-  app.post("/api/companions/session/start-main", express.json(), async (req, res) => {
+  app.post("/api/companions/session/start-main", actionLimiter, express.json(), async (req, res) => {
     const dev = authenticateCompanionRequest(req);
     if (!dev) return res.status(403).json({ ok: false, error: 'Unauthorized companion device' });
     if (!hostWS && typeof global.onCompanionRequestHost === 'function') {
@@ -1599,7 +1599,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     res.json({ ok: true, hosting: !!hostWS });
   });
 
-  app.post("/api/companions/session/stop-virtual", express.json(), async (req, res) => {
+  app.post("/api/companions/session/stop-virtual", actionLimiter, express.json(), async (req, res) => {
     const dev = authenticateCompanionRequest(req);
     if (!dev) return res.status(403).json({ ok: false, error: 'Unauthorized companion device' });
     const displayId = (req.body && req.body.displayId) || dev.boundDisplayId;
@@ -1642,7 +1642,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     };
   }
 
-  app.get("/api/app-autostart", adminMiddleware, (req, res) => {
+  app.get("/api/app-autostart", adminMiddleware, actionLimiter, (req, res) => {
     try {
       if (process.platform === 'linux') {
         const desktopPath = path.join(os.homedir(), '.config', 'autostart', 'nearcade.desktop');
@@ -1655,7 +1655,7 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
     }
   });
 
-  app.post("/api/app-autostart", adminMiddleware, express.json(), (req, res) => {
+  app.post("/api/app-autostart", adminMiddleware, actionLimiter, express.json(), (req, res) => {
     try {
       const enabled = !!(req.body && req.body.enabled);
       if (process.platform === 'linux') {
@@ -2101,8 +2101,21 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
       return cached ? res.redirect(cached) : res.status(404).end();
     }
 
+    const isAllowedFreeGameUrl = (u) => {
+      try {
+        const parsed = new URL(u);
+        if (parsed.protocol !== 'https:') return false;
+        const h = parsed.hostname.toLowerCase();
+        return h === 'store.steampowered.com' || h === 'itch.io' || h.endsWith('.itch.io')
+          || h === 'lutris.net' || h === 'github.com' || h === 'flathub.org'
+          || h === 'gog.com' || h === 'www.gog.com' || h === 'store.epicgames.com' || h === 'gamejolt.com';
+      } catch (_) {
+        return false;
+      }
+    };
+
     let foundImg = null;
-    if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+    if (rawUrl && isAllowedFreeGameUrl(rawUrl)) {
       try {
         const pageRes = await fetch(rawUrl, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
@@ -2154,12 +2167,14 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
       if (!rawName) return res.status(400).json({ ok: false, error: 'Missing game file' });
 
       const cleanDisplayName = (raw) => {
-        let s = String(raw || '')
-          .replace(/\.(appimage|exe|zip|x86_64|sh)$/i, '')
-          .replace(/(?:[-_.]+(x86_64|amd64|x64|win64|win32|linux|macos|darwin|mac|portable|setup|v?\d+(?:\.\d+)*))+$/i, '')
-          .replace(/[_-]+/g, ' ')
-          .replace(/\s+/g, ' ')
-          .trim();
+        let s = String(raw || '').slice(0, 200)
+          .replace(/\.(appimage|exe|zip|x86_64|sh)$/i, '');
+        for (let i = 0; i < 6; i++) {
+          const next = s.replace(/[-_.]+(x86_64|amd64|x64|win64|win32|linux|macos|darwin|mac|portable|setup|v?\d{1,6}(?:\.\d{1,6}){0,4})$/i, '');
+          if (next === s) break;
+          s = next;
+        }
+        s = s.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
         if (!s) return 'Imported Game';
         const UPPER = new Set(['hd', 'vr', '3d', '2d', 'ii', 'iii', 'iv', 'dx', 'ex']);
         return s.split(' ').map(w => UPPER.has(w.toLowerCase()) ? w.toUpperCase() : (w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
@@ -2253,10 +2268,17 @@ with zipfile.ZipFile(zf_path, 'r') as z:
         } catch (_) {}
       } else if (targetLower.endsWith('.appimage') && process.platform === 'linux') {
         try {
+          const resolvedGameDir = path.resolve(gameDir);
+          const resolvedTarget = path.resolve(targetBin);
+          const relTarget = path.relative(resolvedGameDir, resolvedTarget);
+          if (!relTarget || relTarget.startsWith('..') || path.isAbsolute(relTarget)) {
+            throw new Error('Invalid AppImage target path');
+          }
+          const safeTarget = path.join(resolvedGameDir, relTarget);
           const { execFileSync } = require('child_process');
           const tmpEx = path.join(os.tmpdir(), `nearcade_appimg_${slug}`);
           fs.mkdirSync(tmpEx, { recursive: true });
-          execFileSync(targetBin, ['--appimage-extract', '.DirIcon'], { cwd: tmpEx, timeout: 4000, stdio: 'ignore' });
+          execFileSync(safeTarget, ['--appimage-extract', '.DirIcon'], { cwd: tmpEx, timeout: 4000, stdio: 'ignore' });
           const extractedIcon = path.join(tmpEx, 'squashfs-root', '.DirIcon');
           if (fs.existsSync(extractedIcon)) {
             fs.copyFileSync(fs.realpathSync(extractedIcon), thumbPath);
@@ -2348,14 +2370,18 @@ with zipfile.ZipFile(zf_path, 'r') as z:
         process.env['PROGRAMFILES(X86)'],
         process.env.PROGRAMDATA
       ].filter(Boolean).map(r => path.resolve(r));
-      const inSafeRoot = safeRoots.some(root => realPath === root || realPath.startsWith(root + path.sep));
-      if (!inSafeRoot) {
+      const matchedRoot = safeRoots.find(root => realPath === root || realPath.startsWith(root + path.sep));
+      if (!matchedRoot) {
         return res.status(403).end();
       }
-      if (fs.existsSync(realPath) && fs.statSync(realPath).isFile()) {
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        return res.sendFile(realPath);
+      const relPath = path.relative(matchedRoot, realPath);
+      if (!relPath || relPath.startsWith('..') || path.isAbsolute(relPath)) {
+        return res.status(403).end();
       }
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.sendFile(relPath, { root: matchedRoot }, (err) => {
+        if (err && !res.headersSent) res.status(404).end();
+      });
     } catch (_) {}
     res.status(404).end();
   });
@@ -2387,7 +2413,7 @@ with zipfile.ZipFile(zf_path, 'r') as z:
     return workers;
   }
 
-  app.get("/api/worker-preview-stream", (req, res) => {
+  app.get("/api/worker-preview-stream", actionLimiter, (req, res) => {
     if (!process.argv.includes('--arcade-worker')) {
       return res.status(404).end();
     }
@@ -3311,7 +3337,7 @@ with zipfile.ZipFile(zf_path, 'r') as z:
 
     const cfg = loadConfig();
     const normalizeCustomDomain = (raw) => {
-      const stripped = String(raw || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+      const stripped = String(raw || '').trim().slice(0, 255).replace(/^https?:\/\//i, '').split('/')[0];
       if (!stripped || !/^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(stripped)) return '';
       return 'https://' + stripped;
     };
