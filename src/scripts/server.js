@@ -2101,23 +2101,32 @@ app.post("/api/shutdown", adminMiddleware, actionLimiter, (req, res) => {
       return cached ? res.redirect(cached) : res.status(404).end();
     }
 
-    const isAllowedFreeGameUrl = (u) => {
+    const buildSafeFreeGameUrl = (u) => {
       try {
         const parsed = new URL(u);
-        if (parsed.protocol !== 'https:') return false;
+        if (parsed.protocol !== 'https:') return null;
         const h = parsed.hostname.toLowerCase();
-        return h === 'store.steampowered.com' || h === 'itch.io' || h.endsWith('.itch.io')
-          || h === 'lutris.net' || h === 'github.com' || h === 'flathub.org'
-          || h === 'gog.com' || h === 'www.gog.com' || h === 'store.epicgames.com' || h === 'gamejolt.com';
+        const exactHosts = [
+          'store.steampowered.com', 'itch.io', 'lutris.net', 'github.com',
+          'flathub.org', 'gog.com', 'www.gog.com', 'store.epicgames.com', 'gamejolt.com'
+        ];
+        const matchedExact = exactHosts.find(allowed => allowed === h);
+        let safeHost = matchedExact || null;
+        if (!safeHost && h.endsWith('.itch.io') && /^[a-z0-9-]+\.itch\.io$/.test(h)) {
+          safeHost = h;
+        }
+        if (!safeHost) return null;
+        return new URL(parsed.pathname + parsed.search, `https://${safeHost}`).toString();
       } catch (_) {
-        return false;
+        return null;
       }
     };
 
     let foundImg = null;
-    if (rawUrl && isAllowedFreeGameUrl(rawUrl)) {
+    const safeThumbFetchUrl = rawUrl ? buildSafeFreeGameUrl(rawUrl) : null;
+    if (safeThumbFetchUrl) {
       try {
-        const pageRes = await fetch(rawUrl, {
+        const pageRes = await fetch(safeThumbFetchUrl, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
           signal: AbortSignal.timeout(3000)
         });
@@ -2275,10 +2284,13 @@ with zipfile.ZipFile(zf_path, 'r') as z:
             throw new Error('Invalid AppImage target path');
           }
           const safeTarget = path.join(resolvedGameDir, relTarget);
+          const diskEntry = fs.readdirSync(resolvedGameDir).find(f => path.join(resolvedGameDir, f) === safeTarget);
+          if (!diskEntry) throw new Error('Target AppImage not found');
+          const execTarget = path.join(resolvedGameDir, diskEntry);
           const { execFileSync } = require('child_process');
           const tmpEx = path.join(os.tmpdir(), `nearcade_appimg_${slug}`);
           fs.mkdirSync(tmpEx, { recursive: true });
-          execFileSync(safeTarget, ['--appimage-extract', '.DirIcon'], { cwd: tmpEx, timeout: 4000, stdio: 'ignore' });
+          execFileSync(execTarget, ['--appimage-extract', '.DirIcon'], { cwd: tmpEx, timeout: 4000, stdio: 'ignore' });
           const extractedIcon = path.join(tmpEx, 'squashfs-root', '.DirIcon');
           if (fs.existsSync(extractedIcon)) {
             fs.copyFileSync(fs.realpathSync(extractedIcon), thumbPath);
