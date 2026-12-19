@@ -75,6 +75,9 @@ tools/nearcade-turn/target/
 packaging/android/.gradle/
 packaging/android/build/
 packaging/android/app/build/
+packaging/android/app/src/main/assets/public/
+packaging/android/capacitor-cordova-android-plugins/build/
+packaging/android/capacitor-cordova-android-plugins/.gradle/
 packaging/android/local.properties
 
 # Native C/node-gyp build artifacts
